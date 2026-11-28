@@ -5,10 +5,27 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"strings"
 )
 
-// MaskedHeaderValue is what the API returns instead of a header value.
-const MaskedHeaderValue = "********"
+// RedactedValue replaces a credential inside the mcp_proxy the API returns.
+const RedactedValue = "[redacted]"
+
+const secretHintMask = "••••••••"
+
+// SecretHint is what the API returns instead of a secret header or setting:
+// the mask, plus the last 4 characters of a secret of 16 or more.
+func SecretHint(secret string) string {
+	r := []rune(strings.TrimSpace(secret))
+	if len(r) >= 16 {
+		return secretHintMask + string(r[len(r)-4:])
+	}
+	return secretHintMask
+}
+
+func IsSecretHint(v string) bool {
+	return strings.HasPrefix(v, secretHintMask)
+}
 
 type Header struct {
 	Key   string `json:"key"`

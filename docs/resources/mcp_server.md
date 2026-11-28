@@ -48,7 +48,7 @@ resource "willow_mcp_server" "postgres" {
 
 ### Required
 
-- `config` (String) The MCP server definition as JSON, the same shape as an mcp.json entry (for example jsonencode({ url = "https://..." }) or jsonencode({ command = "npx", args = [...] })).
+- `config` (String) The MCP server definition as JSON, the same shape as an mcp.json entry (for example jsonencode({ url = "https://..." }) or jsonencode({ command = "npx", args = [...] })). Willow returns credentials in it (env values, URL query values, secret arguments) redacted, so a credential changed outside Terraform is not detected.
 - `name` (String) Display name.
 - `slug` (String) Unique slug: lowercase letters, digits and hyphens. Changing it replaces the server.
 
@@ -61,12 +61,12 @@ resource "willow_mcp_server" "postgres" {
 - `disable_prompts` (Boolean) Hide the server's prompts.
 - `disable_resources` (Boolean) Hide the server's resources.
 - `disable_tools` (Boolean) Hide the server's tools.
-- `headers` (Map of String, Sensitive) Headers sent to the upstream server. Values are write-only: Willow returns only the names, so an added or removed header is detected but a changed value is not.
+- `headers` (Map of String, Sensitive) Headers sent to the upstream server. Willow returns secret values (auth, key and token headers) masked, keeping the last 4 characters of values 16 or longer, so a secret changed outside Terraform is detected only when those characters differ.
 - `local_mcp` (Boolean) Run the server on the user's machine (stdio) rather than the gateway.
 - `logo_url` (String)
 - `max_response_chars` (Number)
 - `metadata` (String) Free-form metadata as a JSON object.
-- `settings` (Map of String)
+- `settings` (Map of String, Sensitive) Connector settings. Secret-named values are returned masked, like secret headers.
 - `status` (String) active (published to users) or draft. Defaults to active.
 - `timeout_ms` (Number) How long a tool call may go silent, in ms (max 600000).
 

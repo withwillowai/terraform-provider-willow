@@ -95,7 +95,9 @@ func (r *mcpServerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 				CustomType: jsontypes.NormalizedType{},
 				Required:   true,
 				Description: "The MCP server definition as JSON, the same shape as an mcp.json entry " +
-					"(for example jsonencode({ url = \"https://...\" }) or jsonencode({ command = \"npx\", args = [...] })).",
+					"(for example jsonencode({ url = \"https://...\" }) or jsonencode({ command = \"npx\", args = [...] })). " +
+					"Willow returns credentials in it (env values, URL query values, secret arguments) redacted, " +
+					"so a credential changed outside Terraform is not detected.",
 			},
 			"auth": schema.SingleNestedAttribute{
 				Optional:    true,
@@ -122,11 +124,17 @@ func (r *mcpServerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 				ElementType: types.StringType,
 				Optional:    true,
 				Sensitive:   true,
-				Description: "Headers sent to the upstream server. Values are write-only: Willow returns only the names, " +
-					"so an added or removed header is detected but a changed value is not.",
+				Description: "Headers sent to the upstream server. Willow returns secret values (auth, key and token headers) " +
+					"masked, keeping the last 4 characters of values 16 or longer, so a secret changed outside Terraform " +
+					"is detected only when those characters differ.",
 			},
-			"base_url":           schema.StringAttribute{Optional: true},
-			"settings":           schema.MapAttribute{ElementType: types.StringType, Optional: true},
+			"base_url": schema.StringAttribute{Optional: true},
+			"settings": schema.MapAttribute{
+				ElementType: types.StringType,
+				Optional:    true,
+				Sensitive:   true,
+				Description: "Connector settings. Secret-named values are returned masked, like secret headers.",
+			},
 			"timeout_ms":         schema.Int64Attribute{Optional: true, Description: "How long a tool call may go silent, in ms (max 600000)."},
 			"max_response_chars": schema.Int64Attribute{Optional: true},
 			"disable_tools":      boolDefault(false, "Hide the server's tools."),
@@ -280,11 +288,7 @@ func (r *mcpServerResource) apply(ctx context.Context, s *client.McpServer, m *m
 	} else {
 		headers := make(map[string]string, len(rs.Headers))
 		for _, h := range rs.Headers {
-			if v, ok := prevHeaders[h.Key]; ok && h.Value == client.MaskedHeaderValue {
-				headers[h.Key] = v
-			} else {
-				headers[h.Key] = h.Value
-			}
+			headers[h.Key] = keepHintedSecret(prevHeaders, h.Key, h.Value)
 		}
 		hv, d := types.MapValueFrom(ctx, types.StringType, headers)
 		diags.Append(d...)
@@ -294,7 +298,15 @@ func (r *mcpServerResource) apply(ctx context.Context, s *client.McpServer, m *m
 	if len(rs.Settings) == 0 && m.Settings.IsNull() {
 		// keep null
 	} else {
-		sv, d := types.MapValueFrom(ctx, types.StringType, rs.Settings)
+		prevSettings := map[string]string{}
+		if !m.Settings.IsNull() && !m.Settings.IsUnknown() {
+			diags.Append(m.Settings.ElementsAs(ctx, &prevSettings, false)...)
+		}
+		settings := make(map[string]string, len(rs.Settings))
+		for k, v := range rs.Settings {
+			settings[k] = keepHintedSecret(prevSettings, k, v)
+		}
+		sv, d := types.MapValueFrom(ctx, types.StringType, settings)
 		diags.Append(d...)
 		m.Settings = sv
 	}
