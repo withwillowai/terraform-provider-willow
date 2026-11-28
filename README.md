@@ -5,7 +5,7 @@ Manage a [Willow](https://withwillow.ai) organization as code: MCP servers, grou
 ```hcl
 terraform {
   required_providers {
-    willow = { source = "webrix-ai/willow" }
+    willow = { source = "withwillowai/willow" }
   }
 }
 
@@ -58,7 +58,7 @@ Try a local build against a real org with a [dev override](https://developer.has
 ```hcl
 # ~/.terraformrc
 provider_installation {
-  dev_overrides { "webrix-ai/willow" = "/path/to/go/bin" }
+  dev_overrides { "withwillowai/willow" = "/path/to/go/bin" }
   direct {}
 }
 ```

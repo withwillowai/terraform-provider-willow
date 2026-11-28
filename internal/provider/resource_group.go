@@ -11,7 +11,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
-	"github.com/webrix-ai/terraform-provider-willow/internal/client"
+	"github.com/withwillowai/terraform-provider-willow/internal/client"
 )
 
 var (

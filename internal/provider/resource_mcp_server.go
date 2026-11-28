@@ -18,7 +18,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
-	"github.com/webrix-ai/terraform-provider-willow/internal/client"
+	"github.com/withwillowai/terraform-provider-willow/internal/client"
 )
 
 var (

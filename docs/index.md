@@ -15,7 +15,7 @@ Manage a Willow organization's MCP servers, groups, toolkits and guards as code.
 terraform {
   required_providers {
     willow = {
-      source = "webrix-ai/willow"
+      source = "withwillowai/willow"
     }
   }
 }

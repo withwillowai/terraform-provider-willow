@@ -7,7 +7,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 
-	"github.com/webrix-ai/terraform-provider-willow/internal/provider"
+	"github.com/withwillowai/terraform-provider-willow/internal/provider"
 )
 
 // Set by goreleaser.
@@ -19,7 +19,7 @@ func main() {
 	flag.Parse()
 
 	err := providerserver.Serve(context.Background(), provider.New(version), providerserver.ServeOpts{
-		Address: "registry.terraform.io/webrix-ai/willow",
+		Address: "registry.terraform.io/withwillowai/willow",
 		Debug:   debug,
 	})
 	if err != nil {

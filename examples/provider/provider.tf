@@ -1,7 +1,7 @@
 terraform {
   required_providers {
     willow = {
-      source = "webrix-ai/willow"
+      source = "withwillowai/willow"
     }
   }
 }

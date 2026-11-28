@@ -1,4 +1,4 @@
-module github.com/webrix-ai/terraform-provider-willow
+module github.com/withwillowai/terraform-provider-willow
 
 go 1.25.8
 

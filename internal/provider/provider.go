@@ -11,7 +11,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
-	"github.com/webrix-ai/terraform-provider-willow/internal/client"
+	"github.com/withwillowai/terraform-provider-willow/internal/client"
 )
 
 const defaultHost = "https://app.withwillow.ai"

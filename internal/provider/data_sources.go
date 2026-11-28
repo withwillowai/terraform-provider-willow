@@ -7,7 +7,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
-	"github.com/webrix-ai/terraform-provider-willow/internal/client"
+	"github.com/withwillowai/terraform-provider-willow/internal/client"
 )
 
 var (
