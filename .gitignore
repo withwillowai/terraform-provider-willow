@@ -1,0 +1,6 @@
+/terraform-provider-willow
+/dist/
+*.tfstate
+*.tfstate.*
+.terraform/
+.terraform.lock.hcl

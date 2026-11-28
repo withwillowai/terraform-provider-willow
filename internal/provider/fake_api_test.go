@@ -1,0 +1,448 @@
+package provider
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// fakeWillow mimics the Admin API behaviour the provider relies on: header
+// values come back masked, toolkits are created as drafts, a published MCP
+// server can't be deleted, and slug_conflict=error answers 409.
+type fakeWillow struct {
+	mu       sync.Mutex
+	servers  map[string]map[string]any // by slug
+	groups   map[string]map[string]any // by id
+	toolkits map[string]map[string]any // by id
+	guards   map[string]map[string]any // by id
+	srv      *httptest.Server
+}
+
+const fakeToken = "wxt_test"
+
+func newFakeWillow(t *testing.T) *fakeWillow {
+	f := &fakeWillow{
+		servers:  map[string]map[string]any{},
+		groups:   map[string]map[string]any{},
+		toolkits: map[string]map[string]any{},
+		guards:   map[string]map[string]any{},
+	}
+	f.srv = httptest.NewServer(http.HandlerFunc(f.handle))
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+func newID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func errJSON(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+func (f *fakeWillow) handle(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") != "Bearer "+fakeToken {
+		errJSON(w, 401, "Unauthorized")
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	var body map[string]any
+	if r.Body != nil && (r.Method == http.MethodPost || r.Method == http.MethodPatch) {
+		_ = json.NewDecoder(r.Body).Decode(&body)
+	}
+	q := r.URL.Query()
+
+	switch r.URL.Path {
+	case "/api/mcp-servers":
+		f.mcpServers(w, r.Method, q.Get("slug"), body)
+	case "/api/groups":
+		f.groupsRoute(w, r.Method, q, body)
+	case "/api/toolkits":
+		f.toolkitsRoute(w, r.Method, q, body)
+	case "/api/guards":
+		f.guardsRoute(w, r.Method, q, body)
+	default:
+		errJSON(w, 404, "no route")
+	}
+}
+
+func (f *fakeWillow) mcpServers(w http.ResponseWriter, method, slug string, body map[string]any) {
+	switch method {
+	case http.MethodGet:
+		s, ok := f.servers[slug]
+		if !ok {
+			errJSON(w, 404, "MCP server not found: "+slug)
+			return
+		}
+		out := map[string]any{}
+		for k, v := range s {
+			out[k] = v
+		}
+		if rs, ok := s["request_settings"].(map[string]any); ok {
+			masked := map[string]any{}
+			for k, v := range rs {
+				masked[k] = v
+			}
+			if hs, ok := rs["headers"].([]any); ok {
+				mh := []any{}
+				for _, h := range hs {
+					hm := h.(map[string]any)
+					mh = append(mh, map[string]any{"key": hm["key"], "value": "********"})
+				}
+				masked["headers"] = mh
+			}
+			out["request_settings"] = masked
+		}
+		if a, ok := s["auth_settings"].(map[string]any); ok {
+			safe := map[string]any{}
+			for _, k := range []string{"authType", "clientId", "authUrl", "tokenUrl", "howtoMarkdown"} {
+				if v, ok := a[k]; ok {
+					safe[k] = v
+				}
+			}
+			out["auth_settings"] = safe
+		}
+		writeJSON(w, 200, map[string]any{"data": out})
+	case http.MethodPost:
+		slug, _ := body["slug"].(string)
+		if _, exists := f.servers[slug]; exists && body["slug_conflict"] == "error" {
+			errJSON(w, 409, "slug taken")
+			return
+		}
+		status, _ := body["status"].(string)
+		if status == "" {
+			status = "active"
+		}
+		s := map[string]any{
+			"id": newID(), "slug": slug, "name": body["name"], "description": body["description"],
+			"logo_url": body["logo_url"], "status": status, "mcp_proxy": prettify(body["mcp_proxy"]),
+			"auth_settings": body["auth_settings"], "request_settings": body["request_settings"],
+			"metadata": body["metadata"], "managed_by": body["managed_by"],
+		}
+		f.servers[slug] = s
+		writeJSON(w, 201, map[string]any{"data": map[string]any{"slug": slug}})
+	case http.MethodPatch:
+		s, ok := f.servers[slug]
+		if !ok {
+			errJSON(w, 404, "Integration not found")
+			return
+		}
+		// A published server keeps content edits in its draft unless the
+		// caller publishes them.
+		publish := body["publish"] == true
+		delete(body, "publish")
+		for k, v := range body {
+			live := k == "status" || k == "managed_by" || k == "auth_settings"
+			if s["status"] == "active" && !publish && !live {
+				continue
+			}
+			if k == "mcp_proxy" {
+				v = prettify(v)
+			}
+			if k == "request_settings" {
+				v = keepMaskedHeaders(s["request_settings"], v)
+			}
+			s[k] = v
+		}
+		writeJSON(w, 200, map[string]any{"data": map[string]any{"slug": slug}})
+	case http.MethodDelete:
+		s, ok := f.servers[slug]
+		if !ok {
+			errJSON(w, 404, "Integration not found")
+			return
+		}
+		if s["status"] == "active" {
+			writeJSON(w, 409, map[string]string{"code": "INTEGRATION_PUBLISHED", "error": "Unpublish the MCP server before deleting it"})
+			return
+		}
+		delete(f.servers, slug)
+		writeJSON(w, 200, map[string]string{"message": "deleted"})
+	}
+}
+
+func keepMaskedHeaders(prev, next any) any {
+	pm, _ := prev.(map[string]any)
+	nm, _ := next.(map[string]any)
+	if pm == nil || nm == nil {
+		return next
+	}
+	stored := map[string]any{}
+	if hs, ok := pm["headers"].([]any); ok {
+		for _, h := range hs {
+			hm := h.(map[string]any)
+			stored[hm["key"].(string)] = hm["value"]
+		}
+	}
+	if hs, ok := nm["headers"].([]any); ok {
+		for _, h := range hs {
+			hm := h.(map[string]any)
+			if hm["value"] == "********" {
+				if v, ok := stored[hm["key"].(string)]; ok {
+					hm["value"] = v
+				}
+			}
+		}
+	}
+	return next
+}
+
+func prettify(v any) any {
+	s, ok := v.(string)
+	if !ok {
+		return v
+	}
+	var parsed any
+	if json.Unmarshal([]byte(s), &parsed) != nil {
+		return v
+	}
+	out, _ := json.MarshalIndent(parsed, "", "  ")
+	return string(out)
+}
+
+func (f *fakeWillow) groupsRoute(w http.ResponseWriter, method string, q map[string][]string, body map[string]any) {
+	get := func(k string) string {
+		if v := q[k]; len(v) > 0 {
+			return v[0]
+		}
+		return ""
+	}
+	byName := func(name string) map[string]any {
+		for _, g := range f.groups {
+			if g["name"] == name {
+				return g
+			}
+		}
+		return nil
+	}
+	validate := func(key string, store func(string) bool) bool {
+		ids, _ := body[key].([]any)
+		for _, id := range ids {
+			if !store(id.(string)) {
+				errJSON(w, 404, fmt.Sprintf("Not found: %v", id))
+				return false
+			}
+		}
+		return true
+	}
+	serverExists := func(id string) bool {
+		for _, s := range f.servers {
+			if s["id"] == id {
+				return true
+			}
+		}
+		return false
+	}
+	toolkitExists := func(id string) bool { _, ok := f.toolkits[id]; return ok }
+	applyMembers := func(g map[string]any) {
+		if v, ok := body["mcp_server_ids"]; ok {
+			g["integration_ids"] = v
+		}
+		if v, ok := body["toolkit_ids"]; ok {
+			g["toolkit_ids"] = v
+		}
+	}
+	mergeSettings := func(g map[string]any) {
+		s, _ := g["settings"].(map[string]any)
+		if s == nil {
+			s = map[string]any{}
+		}
+		if in, ok := body["settings"].(map[string]any); ok {
+			for k, v := range in {
+				s[k] = v
+			}
+		}
+		g["settings"] = s
+	}
+
+	switch method {
+	case http.MethodGet:
+		out := []any{}
+		for _, g := range f.groups {
+			if id := get("id"); id != "" && g["id"] != id {
+				continue
+			}
+			if s := get("search"); s != "" && !strings.Contains(strings.ToLower(g["name"].(string)), strings.ToLower(s)) {
+				continue
+			}
+			out = append(out, g)
+		}
+		writeJSON(w, 200, map[string]any{"data": out})
+	case http.MethodPost:
+		if byName(body["name"].(string)) != nil {
+			errJSON(w, 409, "A group with this name already exists")
+			return
+		}
+		if !validate("mcp_server_ids", serverExists) || !validate("toolkit_ids", toolkitExists) {
+			return
+		}
+		g := map[string]any{"id": newID(), "name": body["name"], "integration_ids": []any{}, "toolkit_ids": []any{}, "managed_by": body["managed_by"]}
+		mergeSettings(g)
+		applyMembers(g)
+		f.groups[g["id"].(string)] = g
+		writeJSON(w, 201, map[string]any{"data": g})
+	case http.MethodPatch:
+		g := byName(get("name"))
+		if g == nil {
+			errJSON(w, 404, "Group not found")
+			return
+		}
+		if !validate("mcp_server_ids", serverExists) || !validate("toolkit_ids", toolkitExists) {
+			return
+		}
+		if n, ok := body["name"]; ok {
+			g["name"] = n
+		}
+		if m, ok := body["managed_by"]; ok {
+			g["managed_by"] = m
+		}
+		mergeSettings(g)
+		applyMembers(g)
+		writeJSON(w, 200, map[string]any{"data": g})
+	case http.MethodDelete:
+		g := byName(get("name"))
+		if g == nil {
+			errJSON(w, 404, "Group not found")
+			return
+		}
+		delete(f.groups, g["id"].(string))
+		writeJSON(w, 200, map[string]string{"message": "deleted"})
+	}
+}
+
+func (f *fakeWillow) toolkitsRoute(w http.ResponseWriter, method string, q map[string][]string, body map[string]any) {
+	get := func(k string) string {
+		if v := q[k]; len(v) > 0 {
+			return v[0]
+		}
+		return ""
+	}
+	bySlug := func(slug string) map[string]any {
+		for _, t := range f.toolkits {
+			if t["slug"] == slug {
+				return t
+			}
+		}
+		return nil
+	}
+	wrap := func(t map[string]any, key string) {
+		if v, ok := body[key]; ok {
+			t[key] = map[string]any{"items": v}
+		}
+	}
+	switch method {
+	case http.MethodGet:
+		out := []any{}
+		for _, t := range f.toolkits {
+			if id := get("id"); id != "" && t["id"] != id {
+				continue
+			}
+			if s := get("search"); s != "" && !strings.Contains(t["slug"].(string), s) {
+				continue
+			}
+			out = append(out, t)
+		}
+		writeJSON(w, 200, map[string]any{"data": out, "pagination": map[string]any{"hasMore": false}})
+	case http.MethodPost:
+		t := map[string]any{
+			"id": newID(), "slug": body["slug"], "name": body["name"], "description": body["description"],
+			"status": "draft", "integration_tools": body["integration_tools"], "managed_by": body["managed_by"],
+		}
+		wrap(t, "prompts")
+		wrap(t, "resources")
+		f.toolkits[t["id"].(string)] = t
+		writeJSON(w, 201, map[string]any{"data": t})
+	case http.MethodPatch:
+		t := bySlug(get("slug"))
+		if t == nil {
+			errJSON(w, 404, "Toolkit not found")
+			return
+		}
+		for k, v := range body {
+			if k == "prompts" || k == "resources" {
+				continue
+			}
+			t[k] = v
+		}
+		wrap(t, "prompts")
+		wrap(t, "resources")
+		writeJSON(w, 200, map[string]any{"data": t})
+	case http.MethodDelete:
+		t := bySlug(get("slug"))
+		if t == nil {
+			errJSON(w, 404, "Toolkit not found")
+			return
+		}
+		delete(f.toolkits, t["id"].(string))
+		writeJSON(w, 200, map[string]string{"message": "deleted"})
+	}
+}
+
+func (f *fakeWillow) guardsRoute(w http.ResponseWriter, method string, q map[string][]string, body map[string]any) {
+	id := ""
+	if v := q["id"]; len(v) > 0 {
+		id = v[0]
+	}
+	switch method {
+	case http.MethodGet:
+		out := []any{}
+		for _, g := range f.guards {
+			out = append(out, g)
+		}
+		writeJSON(w, 200, map[string]any{"data": out, "pagination": map[string]any{"hasMore": false}})
+	case http.MethodPost:
+		g := map[string]any{"id": newID(), "scope": nil, "message": nil}
+		for k, v := range body {
+			g[k] = v
+		}
+		numericAsString(g, "threshold")
+		// The real API hydrates checks with fields the caller never sent.
+		if checks, ok := g["checks"].([]any); ok {
+			for _, c := range checks {
+				c.(map[string]any)["disabled"] = false
+			}
+		}
+		f.guards[g["id"].(string)] = g
+		writeJSON(w, 201, map[string]any{"data": g})
+	case http.MethodPatch:
+		g, ok := f.guards[id]
+		if !ok {
+			errJSON(w, 404, "Guard not found")
+			return
+		}
+		for k, v := range body {
+			g[k] = v
+		}
+		numericAsString(g, "threshold")
+		writeJSON(w, 200, map[string]any{"data": g})
+	case http.MethodDelete:
+		if _, ok := f.guards[id]; !ok {
+			errJSON(w, 404, "Guard not found")
+			return
+		}
+		delete(f.guards, id)
+		writeJSON(w, 200, map[string]string{"message": "deleted"})
+	}
+}
+
+// numericAsString mimics Postgres numeric columns, which the API returns as strings.
+func numericAsString(row map[string]any, key string) {
+	if v, ok := row[key].(float64); ok {
+		row[key] = strconv.FormatFloat(v, 'f', -1, 64)
+	}
+}

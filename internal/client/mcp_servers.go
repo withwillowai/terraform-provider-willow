@@ -1,0 +1,112 @@
+package client
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/url"
+)
+
+// MaskedHeaderValue is what the API returns instead of a header value.
+const MaskedHeaderValue = "********"
+
+type Header struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
+type ProxySettings struct {
+	DisableTools     bool `json:"disableTools"`
+	DisableResources bool `json:"disableResources"`
+	DisablePrompts   bool `json:"disablePrompts"`
+	AutoSyncTools    bool `json:"autoSyncTools"`
+	LocalMcp         bool `json:"localMcp"`
+}
+
+type RequestSettings struct {
+	Headers          []Header          `json:"headers"`
+	BaseURL          *string           `json:"baseUrl,omitempty"`
+	Settings         map[string]string `json:"settings,omitempty"`
+	ProxySettings    *ProxySettings    `json:"proxySettings,omitempty"`
+	TimeoutMs        *int64            `json:"timeoutMs,omitempty"`
+	MaxResponseChars *int64            `json:"maxResponseChars,omitempty"`
+}
+
+type AuthSettings struct {
+	AuthType      string          `json:"authType"`
+	ClientID      *string         `json:"clientId,omitempty"`
+	AuthURL       *string         `json:"authUrl,omitempty"`
+	TokenURL      *string         `json:"tokenUrl,omitempty"`
+	HowtoMarkdown *string         `json:"howtoMarkdown,omitempty"`
+	Client        json.RawMessage `json:"client,omitempty"`
+}
+
+type McpServer struct {
+	ID              string           `json:"id"`
+	Slug            string           `json:"slug"`
+	Name            string           `json:"name"`
+	Description     string           `json:"description"`
+	LogoURL         *string          `json:"logo_url"`
+	Status          string           `json:"status"`
+	McpProxy        *string          `json:"mcp_proxy"`
+	AuthSettings    *AuthSettings    `json:"auth_settings"`
+	RequestSettings *RequestSettings `json:"request_settings"`
+	Metadata        json.RawMessage  `json:"metadata"`
+	ManagedBy       *string          `json:"managed_by"`
+}
+
+type McpServerInput struct {
+	Slug            string           `json:"slug,omitempty"`
+	Name            string           `json:"name"`
+	Description     string           `json:"description"`
+	LogoURL         *string          `json:"logo_url,omitempty"`
+	Status          string           `json:"status,omitempty"`
+	McpProxy        string           `json:"mcp_proxy"`
+	AuthSettings    *AuthSettings    `json:"auth_settings,omitempty"`
+	RequestSettings *RequestSettings `json:"request_settings,omitempty"`
+	Metadata        json.RawMessage  `json:"metadata,omitempty"`
+	ManagedBy       *string          `json:"managed_by"`
+	SlugConflict    string           `json:"slug_conflict,omitempty"`
+	Publish         bool             `json:"publish,omitempty"`
+}
+
+func (c *Client) GetMcpServer(ctx context.Context, slug string) (*McpServer, error) {
+	var out envelope[McpServer]
+	err := c.do(ctx, http.MethodGet, "/api/mcp-servers", url.Values{"slug": {slug}}, nil, &out)
+	if err != nil {
+		return nil, err
+	}
+	return &out.Data, nil
+}
+
+func (c *Client) CreateMcpServer(ctx context.Context, in McpServerInput) (string, error) {
+	managedBy := ManagedBy
+	in.ManagedBy = &managedBy
+	in.SlugConflict = "error"
+	var out envelope[struct {
+		Slug string `json:"slug"`
+	}]
+	if err := c.do(ctx, http.MethodPost, "/api/mcp-servers", nil, in, &out); err != nil {
+		return "", err
+	}
+	return out.Data.Slug, nil
+}
+
+func (c *Client) UpdateMcpServer(ctx context.Context, slug string, in McpServerInput) error {
+	managedBy := ManagedBy
+	in.ManagedBy = &managedBy
+	in.Slug = ""
+	// A published server keeps edits in a draft until it is published.
+	in.Publish = true
+	return c.do(ctx, http.MethodPatch, "/api/mcp-servers", url.Values{"slug": {slug}}, in, nil)
+}
+
+// SetMcpServerStatus changes only the publication state.
+func (c *Client) SetMcpServerStatus(ctx context.Context, slug, status string) error {
+	return c.do(ctx, http.MethodPatch, "/api/mcp-servers", url.Values{"slug": {slug}},
+		map[string]string{"status": status}, nil)
+}
+
+func (c *Client) DeleteMcpServer(ctx context.Context, slug string) error {
+	return c.do(ctx, http.MethodDelete, "/api/mcp-servers", url.Values{"slug": {slug}}, nil, nil)
+}
