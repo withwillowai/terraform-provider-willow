@@ -27,9 +27,12 @@ const fullConfig = `
 resource "willow_mcp_server" "github" {
   slug   = "github"
   name   = "GitHub %[1]s"
-  config = jsonencode({ url = "https://api.githubcopilot.com/mcp/" })
+  config = jsonencode({ url = "https://api.githubcopilot.com/mcp/?api_key=k3y" })
   headers = {
-    Authorization = "Bearer secret-1"
+    Authorization = "Bearer secret-1-long-enough"
+  }
+  settings = {
+    apiKey = "short"
   }
   timeout_ms = 120000
   auth = {
@@ -75,7 +78,7 @@ func TestAccFullLifecycle(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				// Apply, then the framework re-plans and fails on any diff:
-				// this proves masked headers, hydrated guard checks and the
+				// this proves redacted secrets, hydrated guard checks and the
 				// draft-then-publish toolkit all settle without drift.
 				Config: providerBlock(f) + fmt.Sprintf(fullConfig, "Triage"),
 				Check: resource.ComposeAggregateTestCheckFunc(
@@ -92,7 +95,7 @@ func TestAccFullLifecycle(t *testing.T) {
 							return fmt.Errorf("server managed_by = %v", s["managed_by"])
 						}
 						hs := s["request_settings"].(map[string]any)["headers"].([]any)
-						if v := hs[0].(map[string]any)["value"]; v != "Bearer secret-1" {
+						if v := hs[0].(map[string]any)["value"]; v != "Bearer secret-1-long-enough" {
 							return fmt.Errorf("stored header = %v", v)
 						}
 						for _, g := range f.groups {
@@ -142,7 +145,7 @@ func TestAccFullLifecycle(t *testing.T) {
 				ImportState:             true,
 				ImportStateId:           "github",
 				ImportStateVerify:       true,
-				ImportStateVerifyIgnore: []string{"headers", "auth.client"},
+				ImportStateVerifyIgnore: []string{"headers", "settings", "config", "auth.client"},
 			},
 			{
 				ResourceName:      "willow_group.eng",

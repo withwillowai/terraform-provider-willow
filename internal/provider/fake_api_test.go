@@ -6,14 +6,20 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/withwillowai/terraform-provider-willow/internal/client"
 )
 
-// fakeWillow mimics the Admin API behaviour the provider relies on: header
-// values come back masked, toolkits are created as drafts, a published MCP
+var queryValueRE = regexp.MustCompile(`([?&][\w-]+=)[^&"]+`)
+
+// fakeWillow mimics the Admin API behaviour the provider relies on: secret
+// header and setting values come back as hints, URL query values in mcp_proxy
+// come back redacted, toolkits are created as drafts, a published MCP
 // server can't be deleted, and slug_conflict=error answers 409.
 type fakeWillow struct {
 	mu       sync.Mutex
@@ -103,11 +109,21 @@ func (f *fakeWillow) mcpServers(w http.ResponseWriter, method, slug string, body
 				mh := []any{}
 				for _, h := range hs {
 					hm := h.(map[string]any)
-					mh = append(mh, map[string]any{"key": hm["key"], "value": "********"})
+					mh = append(mh, map[string]any{"key": hm["key"], "value": client.SecretHint(hm["value"].(string))})
 				}
 				masked["headers"] = mh
 			}
+			if ss, ok := rs["settings"].(map[string]any); ok {
+				ms := map[string]any{}
+				for k, v := range ss {
+					ms[k] = client.SecretHint(v.(string))
+				}
+				masked["settings"] = ms
+			}
 			out["request_settings"] = masked
+		}
+		if p, ok := s["mcp_proxy"].(string); ok {
+			out["mcp_proxy"] = queryValueRE.ReplaceAllString(p, "${1}"+client.RedactedValue)
 		}
 		if a, ok := s["auth_settings"].(map[string]any); ok {
 			safe := map[string]any{}
@@ -153,6 +169,9 @@ func (f *fakeWillow) mcpServers(w http.ResponseWriter, method, slug string, body
 				continue
 			}
 			if k == "mcp_proxy" {
+				if p, _ := v.(string); strings.Contains(p, client.RedactedValue) {
+					v = s["mcp_proxy"]
+				}
 				v = prettify(v)
 			}
 			if k == "request_settings" {
@@ -192,8 +211,8 @@ func keepMaskedHeaders(prev, next any) any {
 	if hs, ok := nm["headers"].([]any); ok {
 		for _, h := range hs {
 			hm := h.(map[string]any)
-			if hm["value"] == "********" {
-				if v, ok := stored[hm["key"].(string)]; ok {
+			if hv, _ := hm["value"].(string); client.IsSecretHint(hv) {
+				if v, ok := stored[hm["key"].(string)].(string); ok && client.SecretHint(v) == hv {
 					hm["value"] = v
 				}
 			}

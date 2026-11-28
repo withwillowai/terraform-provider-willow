@@ -22,6 +22,10 @@ func TestSyncJSON(t *testing.T) {
 		{"key removed", `{"a":1,"b":2}`, `{"a":1}`, false},
 		{"array grew", `[1]`, `[1,2]`, false},
 		{"array shrank", `[1,2]`, `[1]`, false},
+		{"redacted secret", `{"url":"https://x/mcp?key=abc"}`, `{"url":"https://x/mcp?key=[redacted]"}`, true},
+		{"redacted env", `{"env":{"TOKEN":"abc"}}`, `{"env":{"TOKEN":"[redacted]"}}`, true},
+		{"redacted but host changed", `{"url":"https://y/mcp?key=abc"}`, `{"url":"https://x/mcp?key=[redacted]"}`, false},
+		{"secret removed", `{"env":{"TOKEN":""}}`, `{"env":{"TOKEN":"[redacted]"}}`, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -31,5 +35,21 @@ func TestSyncJSON(t *testing.T) {
 				t.Fatalf("keep = %v, want %v (got %s)", kept, c.keep, got.ValueString())
 			}
 		})
+	}
+}
+
+func TestKeepHintedSecret(t *testing.T) {
+	configured := map[string]string{"Authorization": "Bearer a-long-enough-token", "X": "short"}
+	cases := []struct{ key, remote, want string }{
+		{"Authorization", "••••••••oken", "Bearer a-long-enough-token"},
+		{"Authorization", "••••••••abcd", "••••••••abcd"},
+		{"X", "••••••••", "short"},
+		{"X", "plain", "plain"},
+		{"Unknown", "••••••••", "••••••••"},
+	}
+	for _, c := range cases {
+		if got := keepHintedSecret(configured, c.key, c.remote); got != c.want {
+			t.Errorf("keepHintedSecret(%s, %q) = %q, want %q", c.key, c.remote, got, c.want)
+		}
 	}
 }

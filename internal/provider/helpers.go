@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"regexp"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-jsontypes/jsontypes"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
@@ -120,9 +122,36 @@ func project(got, shape any) any {
 			out[i] = project(g[i], s[i])
 		}
 		return out
+	case string:
+		if g, ok := got.(string); ok && matchesRedacted(s, g) {
+			return s
+		}
+		return got
 	default:
 		return got
 	}
+}
+
+// matchesRedacted reports whether value could be what the API redacted into
+// redacted, each RedactedValue standing for one non-empty secret.
+func matchesRedacted(value, redacted string) bool {
+	if !strings.Contains(redacted, client.RedactedValue) {
+		return false
+	}
+	parts := strings.Split(redacted, client.RedactedValue)
+	for i, p := range parts {
+		parts[i] = regexp.QuoteMeta(p)
+	}
+	return regexp.MustCompile(`(?s)\A` + strings.Join(parts, ".+") + `\z`).MatchString(value)
+}
+
+// keepHintedSecret returns the configured value of key when the API sent its
+// secret hint back, and the API's value otherwise so a changed secret shows.
+func keepHintedSecret(configured map[string]string, key, remote string) string {
+	if v, ok := configured[key]; ok && client.IsSecretHint(remote) && client.SecretHint(v) == remote {
+		return v
+	}
+	return remote
 }
 
 func setOfStrings(ctx context.Context, values []string) (types.Set, diag.Diagnostics) {
