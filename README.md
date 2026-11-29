@@ -5,7 +5,7 @@ Manage a [Willow](https://withwillow.ai) organization as code: MCP servers, grou
 ```hcl
 terraform {
   required_providers {
-    willow = { source = "withwillowai/willow" }
+    willow = { source = "registry.opentofu.org/withwillowai/willow" }
   }
 }
 
@@ -30,7 +30,7 @@ resource "willow_group" "engineering" {
 | `willow_toolkit` | |
 | `willow_guard` | |
 
-Full reference: [docs/](docs/), or the Terraform Registry once published.
+Full reference: [docs/](docs/) or the [OpenTofu Registry](https://search.opentofu.org/provider/withwillowai/willow/latest).
 
 ## Working alongside the dashboard and Git sync
 
@@ -67,4 +67,4 @@ then `make install` and run `terraform plan` (no `init` needed).
 
 ## Releasing
 
-Push a `v*` tag. The release workflow builds with GoReleaser and signs the checksums with the GPG key in the `GPG_PRIVATE_KEY` / `PASSPHRASE` secrets. The Terraform Registry picks up the GitHub release.
+Push a `v*` tag. The release workflow builds with GoReleaser and signs the checksums with the GPG key in the `GPG_PRIVATE_KEY` / `PASSPHRASE` secrets. The OpenTofu Registry picks up new GitHub releases automatically.

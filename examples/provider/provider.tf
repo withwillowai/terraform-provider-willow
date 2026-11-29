@@ -1,7 +1,7 @@
 terraform {
   required_providers {
     willow = {
-      source = "withwillowai/willow"
+      source = "registry.opentofu.org/withwillowai/willow"
     }
   }
 }
