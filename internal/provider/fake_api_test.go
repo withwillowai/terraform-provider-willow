@@ -27,17 +27,24 @@ type fakeWillow struct {
 	groups   map[string]map[string]any // by id
 	toolkits map[string]map[string]any // by id
 	guards   map[string]map[string]any // by id
-	srv      *httptest.Server
+	// gateways keeps the order the API lists them in.
+	gateways   []map[string]any
+	defaultRun string
+	agents     map[string]map[string]any // by id
+	srv        *httptest.Server
 }
 
 const fakeToken = "wxt_test"
 
 func newFakeWillow(t *testing.T) *fakeWillow {
 	f := &fakeWillow{
-		servers:  map[string]map[string]any{},
-		groups:   map[string]map[string]any{},
-		toolkits: map[string]map[string]any{},
-		guards:   map[string]map[string]any{},
+		servers:    map[string]map[string]any{},
+		groups:     map[string]map[string]any{},
+		toolkits:   map[string]map[string]any{},
+		guards:     map[string]map[string]any{},
+		gateways:   []map[string]any{{"id": "gw_home", "type": "withwillow"}},
+		defaultRun: "gw_home",
+		agents:     map[string]map[string]any{},
 	}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.handle))
 	t.Cleanup(f.srv.Close)
@@ -73,6 +80,15 @@ func (f *fakeWillow) handle(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 	}
 	q := r.URL.Query()
+
+	if rest, ok := strings.CutPrefix(r.URL.Path, "/api/admin/gateway"); ok {
+		f.gatewaysRoute(w, r.Method, strings.TrimPrefix(rest, "/"), body)
+		return
+	}
+	if rest, ok := strings.CutPrefix(r.URL.Path, "/api/background-agents"); ok {
+		f.agentsRoute(w, r.Method, strings.TrimPrefix(rest, "/"), body)
+		return
+	}
 
 	switch r.URL.Path {
 	case "/api/mcp-servers":
@@ -463,5 +479,184 @@ func (f *fakeWillow) guardsRoute(w http.ResponseWriter, method string, q map[str
 func numericAsString(row map[string]any, key string) {
 	if v, ok := row[key].(float64); ok {
 		row[key] = strconv.FormatFloat(v, 'f', -1, 64)
+	}
+}
+
+func (f *fakeWillow) publicGateway(g map[string]any) map[string]any {
+	out := map[string]any{"is_default_run": g["id"] == f.defaultRun}
+	for k, v := range g {
+		if k != "auth_secret" {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// gatewaysRoute mimics /api/admin/gateway: the secret is returned only on
+// create, URLs are stored without a trailing slash, and removing the default
+// moves it to the first remaining gateway.
+func (f *fakeWillow) gatewaysRoute(w http.ResponseWriter, method, rest string, body map[string]any) {
+	id, action, _ := strings.Cut(rest, "/")
+	index := -1
+	for i, g := range f.gateways {
+		if g["id"] == id {
+			index = i
+		}
+	}
+	if id != "" && index < 0 {
+		errJSON(w, 404, "Gateway not found")
+		return
+	}
+	switch {
+	case id == "" && method == http.MethodGet:
+		out := []any{}
+		for _, g := range f.gateways {
+			out = append(out, f.publicGateway(g))
+		}
+		writeJSON(w, 200, map[string]any{"data": out})
+	case id == "" && method == http.MethodPost:
+		g := map[string]any{"id": "gw_" + newID()[:8], "type": "external", "auth_secret": newID()}
+		if body["tunnel"] == true {
+			g["id"] = "gw_tun_" + newID()[:8]
+			g["tunnel"] = true
+			g["value"] = "https://acme.mcp-s.com/mcp/tunnel/" + g["id"].(string)
+		} else {
+			u, _ := body["url"].(string)
+			g["value"] = strings.TrimRight(strings.TrimSpace(u), "/")
+			for _, existing := range f.gateways {
+				if existing["value"] == g["value"] {
+					errJSON(w, 409, "A gateway with this URL already exists")
+					return
+				}
+			}
+			if body["isolated"] == true {
+				g["isolated"] = true
+			}
+		}
+		if l, _ := body["label"].(string); l != "" {
+			g["label"] = l
+		}
+		f.gateways = append(f.gateways, g)
+		if body["set_default"] == true {
+			f.defaultRun = g["id"].(string)
+		}
+		out := f.publicGateway(g)
+		out["auth_secret"] = g["auth_secret"]
+		writeJSON(w, 201, map[string]any{"data": out})
+	case action == "default" && method == http.MethodPost:
+		f.defaultRun = id
+		writeJSON(w, 200, map[string]any{"data": f.publicGateway(f.gateways[index])})
+	case action == "" && method == http.MethodPatch:
+		g := f.gateways[index]
+		if l, _ := body["label"].(string); l != "" {
+			g["label"] = l
+		} else {
+			delete(g, "label")
+		}
+		writeJSON(w, 200, map[string]any{"data": f.publicGateway(g)})
+	case action == "" && method == http.MethodDelete:
+		f.gateways = append(f.gateways[:index], f.gateways[index+1:]...)
+		if len(f.gateways) == 0 {
+			f.gateways = []map[string]any{{"id": "gw_" + newID()[:8], "type": "withwillow"}}
+		}
+		if f.defaultRun == id {
+			f.defaultRun = f.gateways[0]["id"].(string)
+		}
+		writeJSON(w, 200, map[string]any{"data": map[string]any{"default_run_gateway_id": f.defaultRun}})
+	default:
+		errJSON(w, 405, "method not allowed")
+	}
+}
+
+// agentsRoute mimics /api/background-agents: the secret is returned only on
+// create, triggers come back with fields the caller never sent, settings
+// merge, and each capabilities list sent replaces the stored one.
+func (f *fakeWillow) agentsRoute(w http.ResponseWriter, method, rest string, body map[string]any) {
+	public := func(a map[string]any) map[string]any {
+		out := map[string]any{}
+		for k, v := range a {
+			if k != "secret" {
+				out[k] = v
+			}
+		}
+		return out
+	}
+	hydrate := func(a map[string]any) {
+		if ts, ok := a["triggers"].([]any); ok {
+			for _, t := range ts {
+				if tm := t.(map[string]any); tm["enabled"] == nil {
+					tm["enabled"] = true
+				}
+			}
+		}
+	}
+	merge := func(a map[string]any) {
+		for k, v := range body {
+			switch k {
+			case "settings":
+				s, _ := a["settings"].(map[string]any)
+				for sk, sv := range v.(map[string]any) {
+					s[sk] = sv
+				}
+			case "capabilities":
+				c, _ := a["capabilities"].(map[string]any)
+				for ck, cv := range v.(map[string]any) {
+					c[ck] = cv
+				}
+			default:
+				a[k] = v
+			}
+		}
+		hydrate(a)
+	}
+
+	if slug, ok := strings.CutPrefix(rest, "by-slug/"); ok {
+		for _, a := range f.agents {
+			if a["slug"] == slug {
+				writeJSON(w, 200, map[string]any{"data": public(a)})
+				return
+			}
+		}
+		errJSON(w, 404, "Background agent not found")
+		return
+	}
+	if rest == "" && method == http.MethodPost {
+		for _, a := range f.agents {
+			if a["slug"] == body["slug"] {
+				errJSON(w, 409, "slug taken")
+				return
+			}
+		}
+		a := map[string]any{
+			"id": newID(), "status": "active", "platform": "custom", "owner_ids": []any{},
+			"platform_config": map[string]any{}, "triggers": []any{}, "secret": "agent-secret-" + newID()[:6],
+			"capabilities": map[string]any{"tools": []any{}, "skills": []any{}, "rules": []any{}},
+			"settings":     map[string]any{"memory": map[string]any{"enabled": false}},
+		}
+		merge(a)
+		f.agents[a["id"].(string)] = a
+		out := public(a)
+		out["secret"] = a["secret"]
+		writeJSON(w, 201, map[string]any{"data": out})
+		return
+	}
+	a, ok := f.agents[rest]
+	if !ok {
+		errJSON(w, 404, "Background agent not found")
+		return
+	}
+	switch method {
+	case http.MethodGet:
+		writeJSON(w, 200, map[string]any{"data": public(a)})
+	case http.MethodPatch:
+		if s, _ := body["slug"].(string); s != "" && s != a["slug"] {
+			errJSON(w, 400, "slug can't be changed")
+			return
+		}
+		merge(a)
+		writeJSON(w, 200, map[string]any{"data": public(a)})
+	case http.MethodDelete:
+		delete(f.agents, rest)
+		writeJSON(w, 200, map[string]string{"message": "deleted"})
 	}
 }
