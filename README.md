@@ -1,6 +1,6 @@
 # Terraform Provider for Willow
 
-Manage a [Willow](https://withwillow.ai) organization as code: MCP servers, groups, toolkits and guards.
+Manage a [Willow](https://withwillow.ai) organization as code: MCP servers, groups, toolkits, guards, gateways and background agents.
 
 ```hcl
 terraform {
@@ -29,12 +29,14 @@ resource "willow_group" "engineering" {
 | `willow_group` | `willow_group` |
 | `willow_toolkit` | |
 | `willow_guard` | |
+| `willow_gateway` | |
+| `willow_background_agent` | |
 
 Full reference: [docs/](docs/) or the [OpenTofu Registry](https://search.opentofu.org/provider/withwillowai/willow/latest).
 
 ## Working alongside the dashboard and Git sync
 
-Every object the provider writes is marked `managed_by = "terraform"`:
+Every MCP server, group, toolkit and guard the provider writes is marked `managed_by = "terraform"`:
 
 - The dashboard shows a **Terraform** badge on it. Edits made there are overwritten on the next `terraform apply`.
 - Willow's GitHub/Bitbucket sync never pulls over it or deletes it. Pushing it to the repo as a read-only mirror still works.
