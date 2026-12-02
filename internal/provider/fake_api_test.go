@@ -31,6 +31,9 @@ type fakeWillow struct {
 	gateways   []map[string]any
 	defaultRun string
 	agents     map[string]map[string]any // by id
+	admins     []map[string]any
+	roles      map[string]map[string]any // by id
+	settings   map[string]map[string]any // by API path
 	srv        *httptest.Server
 }
 
@@ -45,6 +48,9 @@ func newFakeWillow(t *testing.T) *fakeWillow {
 		gateways:   []map[string]any{{"id": "gw_home", "type": "withwillow"}},
 		defaultRun: "gw_home",
 		agents:     map[string]map[string]any{},
+		admins:     []map[string]any{{"id": newID(), "name": "Root", "email": "root@acme.com", "role": "owner", "role_id": nil}},
+		roles:      map[string]map[string]any{},
+		settings:   map[string]map[string]any{},
 	}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.handle))
 	t.Cleanup(f.srv.Close)
@@ -76,13 +82,25 @@ func (f *fakeWillow) handle(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 
 	var body map[string]any
-	if r.Body != nil && (r.Method == http.MethodPost || r.Method == http.MethodPatch) {
+	if r.Body != nil && (r.Method == http.MethodPost || r.Method == http.MethodPatch || r.Method == http.MethodPut) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 	}
 	q := r.URL.Query()
 
 	if rest, ok := strings.CutPrefix(r.URL.Path, "/api/admin/gateway"); ok {
 		f.gatewaysRoute(w, r.Method, strings.TrimPrefix(rest, "/"), body)
+		return
+	}
+	if rest, ok := strings.CutPrefix(r.URL.Path, "/api/org-roles"); ok {
+		f.rolesRoute(w, r.Method, strings.TrimPrefix(rest, "/"), body)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/admin/settings/") {
+		f.settingsRoute(w, r.Method, r.URL.Path, body)
+		return
+	}
+	if r.URL.Path == "/api/admin/admin-users" {
+		f.adminsRoute(w, r.Method, q.Get("email"), body)
 		return
 	}
 	if rest, ok := strings.CutPrefix(r.URL.Path, "/api/background-agents"); ok {

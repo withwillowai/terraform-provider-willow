@@ -1,6 +1,6 @@
 # Terraform Provider for Willow
 
-Manage a [Willow](https://withwillow.ai) organization as code: MCP servers, groups, toolkits, guards, gateways and background agents.
+Manage a [Willow](https://withwillow.ai) organization as code: MCP servers, groups, toolkits, guards, gateways, background agents, admins and admin roles, SSO, the AI provider, log providers and OTLP export.
 
 ```hcl
 terraform {
@@ -31,6 +31,16 @@ resource "willow_group" "engineering" {
 | `willow_guard` | |
 | `willow_gateway` | |
 | `willow_background_agent` | |
+| `willow_admin_user` | |
+| `willow_admin_role` | |
+| `willow_sso` | |
+| `willow_ai_provider` | |
+| `willow_log_providers` | |
+| `willow_otlp_export` | |
+
+The API token needs `admin:write`, plus `gateway:write` for `willow_gateway` and `identity:write` for `willow_admin_user`, `willow_admin_role` and `willow_sso`. `all` does not include `identity:write`, and only an admin who can manage admins, roles and organization settings can create a token with it.
+
+`willow_sso`, `willow_ai_provider`, `willow_log_providers` and `willow_otlp_export` are organization-wide: there is one of each, `terraform destroy` resets it to Willow's default, and import takes any ID. Willow refuses to delete or demote the last owner.
 
 Full reference: [docs/](docs/) or the [OpenTofu Registry](https://search.opentofu.org/provider/withwillowai/willow/latest).
 
@@ -45,7 +55,7 @@ So pick one owner per object. A common split is to let Terraform own MCP servers
 
 ## Secrets
 
-Header values and the OAuth client (`auth.client`) are write-only: Willow never returns them. Terraform keeps them in state (mark your variables `sensitive`) and detects added or removed headers, but not a value changed outside Terraform.
+Header values, the OAuth client (`auth.client`) and the `api_key` of `willow_ai_provider` and `willow_otlp_export` are write-only: Willow never returns them. Terraform keeps them in state (mark your variables `sensitive`) and detects added or removed headers, but not a value changed outside Terraform.
 
 ## Development
 
