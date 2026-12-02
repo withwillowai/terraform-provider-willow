@@ -11,10 +11,9 @@ import (
 
 // SSO is how admins sign in. Secrets in OAuthConfig come back as hints.
 type SSO struct {
-	Provider        string          `json:"provider"`
-	OAuthConfig     json.RawMessage `json:"oauth_config,omitempty"`
-	EnforceSSO      bool            `json:"enforce_sso"`
-	BreakGlassEmail *string         `json:"break_glass_email"`
+	Provider    string          `json:"provider"`
+	OAuthConfig json.RawMessage `json:"oauth_config,omitempty"`
+	EnforceSSO  bool            `json:"enforce_sso"`
 }
 
 func (c *Client) GetSSO(ctx context.Context) (*SSO, error) {

@@ -49,7 +49,7 @@ func (r *adminUserResource) Metadata(_ context.Context, req resource.MetadataReq
 func (r *adminUserResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "A person who can sign in to the Willow console, with a built-in role or a custom willow_admin_role. " +
-			"Willow refuses to delete or demote the last owner, or the owner named as break_glass_email in willow_sso. " +
+			"Willow refuses to delete or demote the last owner. " +
 			identityScopeNote,
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{

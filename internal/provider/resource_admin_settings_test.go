@@ -2,7 +2,6 @@ package provider
 
 import (
 	"fmt"
-	"regexp"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -29,10 +28,9 @@ resource "willow_admin_user" "ops" {
 }
 
 resource "willow_sso" "this" {
-  type              = "okta"
-  oauth_config      = jsonencode({ clientId = "cid", clientSecret = "okta-secret-0123456789", issuer = "https://acme.okta.com" })
-  enforce_sso       = true
-  break_glass_email = willow_admin_user.ops.email
+  type         = "okta"
+  oauth_config = jsonencode({ clientId = "cid", clientSecret = "okta-secret-0123456789", issuer = "https://acme.okta.com" })
+  enforce_sso  = true
 }
 `
 
@@ -62,7 +60,7 @@ func TestAccAdminsRolesAndSSO(t *testing.T) {
 					resource.TestCheckResourceAttrPair("willow_admin_user.ann", "role_id", "willow_admin_role.auditors", "id"),
 					resource.TestCheckNoResourceAttr("willow_admin_user.ann", "role"),
 					resource.TestCheckResourceAttr("willow_sso.this", "id", "sso"),
-					resource.TestCheckResourceAttr("willow_sso.this", "break_glass_email", "Ops@acme.com"),
+					resource.TestCheckResourceAttr("willow_sso.this", "enforce_sso", "true"),
 				),
 			},
 			{
@@ -72,11 +70,6 @@ func TestAccAdminsRolesAndSSO(t *testing.T) {
 					resource.TestCheckResourceAttr("willow_admin_user.ann", "role", "it"),
 					resource.TestCheckNoResourceAttr("willow_admin_user.ann", "role_id"),
 				),
-			},
-			{
-				// The break-glass owner can't be demoted while SSO names it.
-				Config:      cfg(`["audit:read", "monitor:read"]`, `role = "it"`, "it"),
-				ExpectError: regexp.MustCompile(`break-glass`),
 			},
 			{
 				ResourceName:            "willow_admin_user.ann",

@@ -40,7 +40,7 @@ resource "willow_group" "engineering" {
 
 The API token needs `admin:write`, plus `gateway:write` for `willow_gateway` and `identity:write` for `willow_admin_user`, `willow_admin_role` and `willow_sso`. `all` does not include `identity:write`, and only an admin who can manage admins, roles and organization settings can create a token with it.
 
-`willow_sso`, `willow_ai_provider`, `willow_log_providers` and `willow_otlp_export` are organization-wide: there is one of each, `terraform destroy` resets it to Willow's default, and import takes any ID. Enforcing SSO needs `break_glass_email`, an owner who can still sign in without SSO; Willow refuses to delete or demote that owner, or the last owner.
+`willow_sso`, `willow_ai_provider`, `willow_log_providers` and `willow_otlp_export` are organization-wide: there is one of each, `terraform destroy` resets it to Willow's default, and import takes any ID. Willow refuses to delete or demote the last owner.
 
 Full reference: [docs/](docs/) or the [OpenTofu Registry](https://search.opentofu.org/provider/withwillowai/willow/latest).
 

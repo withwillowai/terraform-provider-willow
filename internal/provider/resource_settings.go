@@ -107,32 +107,20 @@ func apiErr(summary string, err error) diag.Diagnostics {
 	return d
 }
 
-// keepCase keeps the configured spelling of an email the API stores in
-// another case, so it doesn't show as a change.
-func keepCase(current types.String, remote *string) types.String {
-	if remote != nil && !current.IsNull() && !current.IsUnknown() && equalFoldValue(current, *remote) {
-		return current
-	}
-	return stringOrNull(remote)
-}
-
 // --- willow_sso ---
 
 type ssoModel struct {
-	ID              types.String         `tfsdk:"id"`
-	Type            types.String         `tfsdk:"type"`
-	OAuthConfig     jsontypes.Normalized `tfsdk:"oauth_config"`
-	EnforceSSO      types.Bool           `tfsdk:"enforce_sso"`
-	BreakGlassEmail types.String         `tfsdk:"break_glass_email"`
+	ID          types.String         `tfsdk:"id"`
+	Type        types.String         `tfsdk:"type"`
+	OAuthConfig jsontypes.Normalized `tfsdk:"oauth_config"`
+	EnforceSSO  types.Bool           `tfsdk:"enforce_sso"`
 }
 
 func NewSSOResource() resource.Resource {
 	return &settingResource[ssoModel]{
 		typeName: "sso",
 		schema: schema.Schema{
-			Description: "How admins sign in to the Willow console. Enforcing SSO requires break_glass_email: an owner " +
-				"who can still sign in with a password or Google/GitHub if the identity provider breaks, so a bad " +
-				"configuration can't lock the organization out. Destroying it switches back to the built-in sign-in. " +
+			Description: "How admins sign in to the Willow console. Destroying it switches back to the built-in sign-in. " +
 				identityScopeNote,
 			Attributes: map[string]schema.Attribute{
 				"type": schema.StringAttribute{
@@ -150,21 +138,15 @@ func NewSSOResource() resource.Resource {
 				},
 				"enforce_sso": schema.BoolAttribute{
 					Optional: true, Computed: true, Default: booldefault.StaticBool(false),
-					Description: "Require SSO for every admin except break_glass_email. Needs a type other than default.",
-				},
-				"break_glass_email": schema.StringAttribute{
-					Optional: true,
-					Description: "Email of an owner who may sign in without SSO. Required when enforce_sso is true. " +
-						"Willow won't delete or demote this admin while it is set.",
+					Description: "Require every admin to sign in with SSO. Needs a type other than default.",
 				},
 			},
 		},
 		put: func(ctx context.Context, c *client.Client, plan, _ *ssoModel) diag.Diagnostics {
 			got, err := c.PutSSO(ctx, client.SSO{
-				Provider:        plan.Type.ValueString(),
-				OAuthConfig:     rawJSON(plan.OAuthConfig),
-				EnforceSSO:      plan.EnforceSSO.ValueBool(),
-				BreakGlassEmail: stringPtr(plan.BreakGlassEmail),
+				Provider:    plan.Type.ValueString(),
+				OAuthConfig: rawJSON(plan.OAuthConfig),
+				EnforceSSO:  plan.EnforceSSO.ValueBool(),
 			})
 			if err != nil {
 				return apiErr("Saving SSO settings failed", err)
@@ -190,7 +172,6 @@ func NewSSOResource() resource.Resource {
 func applySSO(got *client.SSO, m *ssoModel) {
 	m.Type = types.StringValue(got.Provider)
 	m.EnforceSSO = types.BoolValue(got.EnforceSSO)
-	m.BreakGlassEmail = keepCase(m.BreakGlassEmail, got.BreakGlassEmail)
 	if m.OAuthConfig.IsNull() && isEmptyObject(got.OAuthConfig) {
 		return
 	}

@@ -8,8 +8,8 @@ import (
 )
 
 // Admins, roles and organization settings, with the API's guards: the last
-// owner and the break-glass owner can't be removed, an assigned role can't be
-// deleted, enforcing SSO needs a break-glass owner, and secrets are hinted.
+// owner can't be removed, an assigned role can't be deleted, enforcing SSO
+// needs an SSO provider, and secrets are hinted.
 
 func isOwnerAdmin(a map[string]any) bool {
 	return a["role"] == "owner" && a["role_id"] == nil
@@ -28,9 +28,6 @@ func (f *fakeWillow) ownerRemovalBlocked(email string) string {
 	_, a := f.findAdmin(email)
 	if a == nil || !isOwnerAdmin(a) {
 		return ""
-	}
-	if bg, _ := f.settings["/api/admin/settings/auth"]["break_glass_email"].(string); strings.EqualFold(bg, email) {
-		return email + " is the break-glass owner for SSO"
 	}
 	for _, o := range f.admins {
 		if isOwnerAdmin(o) && !strings.EqualFold(o["email"].(string), email) {
@@ -147,7 +144,7 @@ func (f *fakeWillow) rolesRoute(w http.ResponseWriter, method, id string, body m
 }
 
 var settingDefaults = map[string]map[string]any{
-	"/api/admin/settings/auth":          {"provider": "default", "oauth_config": map[string]any{}, "enforce_sso": false, "break_glass_email": nil},
+	"/api/admin/settings/auth":          {"provider": "default", "oauth_config": map[string]any{}, "enforce_sso": false},
 	"/api/admin/settings/ai":            {"provider": "default", "api_key": nil},
 	"/api/admin/settings/log-providers": {"transports": []any{}},
 	"/api/admin/settings/otlp-export":   {"enabled": false, "api_key": nil, "headers": map[string]any{}, "forward_traces": true, "forward_metrics": true, "forward_logs": true},
@@ -205,13 +202,9 @@ func (f *fakeWillow) settingsRoute(w http.ResponseWriter, method, path string, b
 	case http.MethodGet:
 		writeJSON(w, 200, map[string]any{"data": f.publicSetting(path)})
 	case http.MethodPut:
-		if path == "/api/admin/settings/auth" && body["enforce_sso"] == true {
-			bg, _ := body["break_glass_email"].(string)
-			_, a := f.findAdmin(bg)
-			if a == nil || !isOwnerAdmin(a) {
-				errJSON(w, 400, "enforce_sso needs break_glass_email: an owner")
-				return
-			}
+		if path == "/api/admin/settings/auth" && body["enforce_sso"] == true && body["provider"] == "default" {
+			errJSON(w, 400, "enforce_sso needs an SSO provider")
+			return
 		}
 		next := map[string]any{}
 		for k, v := range body {

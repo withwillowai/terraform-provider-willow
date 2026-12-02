@@ -3,12 +3,12 @@
 page_title: "willow_admin_user Resource - willow"
 subcategory: ""
 description: |-
-  A person who can sign in to the Willow console, with a built-in role or a custom willow_admin_role. Willow refuses to delete or demote the last owner, or the owner named as break_glass_email in willow_sso. The API token needs the identity:write scope, which the all scope does not include.
+  A person who can sign in to the Willow console, with a built-in role or a custom willow_admin_role. Willow refuses to delete or demote the last owner. The API token needs the identity:write scope, which the all scope does not include.
 ---
 
 # willow_admin_user (Resource)
 
-A person who can sign in to the Willow console, with a built-in role or a custom willow_admin_role. Willow refuses to delete or demote the last owner, or the owner named as break_glass_email in willow_sso. The API token needs the identity:write scope, which the all scope does not include.
+A person who can sign in to the Willow console, with a built-in role or a custom willow_admin_role. Willow refuses to delete or demote the last owner. The API token needs the identity:write scope, which the all scope does not include.
 
 ## Example Usage
 

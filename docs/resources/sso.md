@@ -3,22 +3,16 @@
 page_title: "willow_sso Resource - willow"
 subcategory: ""
 description: |-
-  How admins sign in to the Willow console. Enforcing SSO requires break_glass_email: an owner who can still sign in with a password or Google/GitHub if the identity provider breaks, so a bad configuration can't lock the organization out. Destroying it switches back to the built-in sign-in. The API token needs the identity:write scope, which the all scope does not include.
+  How admins sign in to the Willow console. Destroying it switches back to the built-in sign-in. The API token needs the identity:write scope, which the all scope does not include.
 ---
 
 # willow_sso (Resource)
 
-How admins sign in to the Willow console. Enforcing SSO requires break_glass_email: an owner who can still sign in with a password or Google/GitHub if the identity provider breaks, so a bad configuration can't lock the organization out. Destroying it switches back to the built-in sign-in. The API token needs the identity:write scope, which the all scope does not include.
+How admins sign in to the Willow console. Destroying it switches back to the built-in sign-in. The API token needs the identity:write scope, which the all scope does not include.
 
 ## Example Usage
 
 ```terraform
-resource "willow_admin_user" "break_glass" {
-  name  = "IT Emergency"
-  email = "it-emergency@acme.com"
-  role  = "owner"
-}
-
 resource "willow_sso" "this" {
   type = "okta"
   oauth_config = jsonencode({
@@ -26,8 +20,7 @@ resource "willow_sso" "this" {
     clientSecret = var.okta_client_secret
     issuer       = "https://acme.okta.com"
   })
-  enforce_sso       = true
-  break_glass_email = willow_admin_user.break_glass.email
+  enforce_sso = true
 }
 ```
 
@@ -40,8 +33,7 @@ resource "willow_sso" "this" {
 
 ### Optional
 
-- `break_glass_email` (String) Email of an owner who may sign in without SSO. Required when enforce_sso is true. Willow won't delete or demote this admin while it is set.
-- `enforce_sso` (Boolean) Require SSO for every admin except break_glass_email. Needs a type other than default.
+- `enforce_sso` (Boolean) Require every admin to sign in with SSO. Needs a type other than default.
 - `oauth_config` (String, Sensitive) JSON settings for the provider, as in Admin Settings > Authentication, such as jsonencode({ clientId = "...", clientSecret = var.okta_secret, issuer = "https://acme.okta.com" }). For saml: idpSsoUrl, idpEntityId and idpCertificate.
 
 ### Read-Only
