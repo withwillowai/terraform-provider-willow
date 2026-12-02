@@ -123,7 +123,7 @@ func project(got, shape any) any {
 		}
 		return out
 	case string:
-		if g, ok := got.(string); ok && matchesRedacted(s, g) {
+		if g, ok := got.(string); ok && (matchesRedacted(s, g) || (client.IsSecretHint(g) && client.SecretHint(s) == g)) {
 			return s
 		}
 		return got
@@ -152,6 +152,10 @@ func keepHintedSecret(configured map[string]string, key, remote string) string {
 		return v
 	}
 	return remote
+}
+
+func equalFoldValue(v types.String, s string) bool {
+	return strings.EqualFold(strings.TrimSpace(v.ValueString()), strings.TrimSpace(s))
 }
 
 func setOfStrings(ctx context.Context, values []string) (types.Set, diag.Diagnostics) {

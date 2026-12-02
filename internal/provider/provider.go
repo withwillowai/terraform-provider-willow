@@ -40,7 +40,8 @@ func (p *willowProvider) Metadata(_ context.Context, _ provider.MetadataRequest,
 
 func (p *willowProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp *provider.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "Manage a Willow organization's MCP servers, groups, toolkits, guards, gateways and background agents as code. " +
+		Description: "Manage a Willow organization as code: MCP servers, groups, toolkits, guards, gateways, background agents, " +
+			"admins and admin roles, SSO, the AI provider, log providers and OTLP export. " +
 			"MCP servers, groups, toolkits and guards the provider writes are marked as managed by Terraform: the dashboard flags them and Git sync skips them.",
 		Attributes: map[string]schema.Attribute{
 			"host": schema.StringAttribute{
@@ -51,7 +52,8 @@ func (p *willowProvider) Schema(_ context.Context, _ provider.SchemaRequest, res
 			"api_token": schema.StringAttribute{
 				Optional:  true,
 				Sensitive: true,
-				Description: "Willow API token (wxt_...) with the admin:write scope, plus gateway:write for willow_gateway, from Admin Settings > API Tokens. " +
+				Description: "Willow API token (wxt_...) from Admin Settings > API Tokens with the admin:write scope, plus gateway:write for willow_gateway " +
+					"and identity:write for willow_admin_user, willow_admin_role and willow_sso. " +
 					"Can also be set with WILLOW_API_TOKEN.",
 			},
 		},
@@ -95,6 +97,12 @@ func (p *willowProvider) Resources(_ context.Context) []func() resource.Resource
 		NewGuardResource,
 		NewGatewayResource,
 		NewBackgroundAgentResource,
+		NewAdminUserResource,
+		NewAdminRoleResource,
+		NewSSOResource,
+		NewAIProviderResource,
+		NewLogProvidersResource,
+		NewOTLPExportResource,
 	}
 }
 
