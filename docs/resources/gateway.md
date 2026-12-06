@@ -21,7 +21,7 @@ resource "willow_gateway" "prod" {
   default = true
 }
 
-resource "kubernetes_secret" "webrix" {
+resource "kubernetes_secret_v1" "webrix" {
   metadata {
     name      = "webrix-secrets"
     namespace = "willow"

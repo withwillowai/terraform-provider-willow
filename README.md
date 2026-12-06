@@ -57,6 +57,17 @@ So pick one owner per object. A common split is to let Terraform own MCP servers
 
 Header values, the OAuth client (`auth.client`) and the `api_key` of `willow_ai_provider` and `willow_otlp_export` are write-only: Willow never returns them. Terraform keeps them in state (mark your variables `sensitive`) and detects added or removed headers, but not a value changed outside Terraform.
 
+## Using with AI agents
+
+[`skills/willow`](skills/willow/SKILL.md) is an [Agent Skill](https://agentskills.io) that teaches an AI coding agent (Claude Code, Cursor, Codex and others) to manage Willow: when to use this provider, the Willow Admin MCP server or the REST API, which token scopes each change needs, and the Willow behaviors that are easy to get wrong. Add it to a repository:
+
+```sh
+mkdir -p .agents/skills/willow && curl -fsSL --remote-name-all --output-dir .agents/skills/willow \
+  https://raw.githubusercontent.com/withwillowai/terraform-provider-willow/main/skills/willow/{SKILL.md,recipes.md}
+```
+
+Use `.claude/skills/willow` for Claude Code or `.cursor/skills/willow` for Cursor if your agent doesn't read `.agents/skills`.
+
 ## Development
 
 ```sh
