@@ -21,6 +21,7 @@ Willow is an MCP gateway: admins add MCP servers, decide which groups can use th
 | The repo has `.tf` files or `terragrunt.hcl`, or the user wants the change reviewed and repeatable | **Terraform** with the `withwillowai/willow` provider |
 | A one-off change or question in chat, and the Willow Admin MCP server is connected | **Willow Admin MCP** tools |
 | A script, CI job or language without Terraform | **Willow Admin REST API** |
+| A one-off change the Willow Admin MCP can't make (gateways, admins, SSO, settings) and no Terraform in the repo | **REST API** with the user's token, or point the user to the matching dashboard page |
 
 Don't mix paths for the same object: something Terraform manages is overwritten on the next `terraform apply` if it is changed another way. Objects Terraform manages show a **Terraform** badge in the dashboard and `managed_by: "terraform"` in the API.
 
@@ -47,7 +48,7 @@ Willow's attribute names, endpoints and enums are not common knowledge. Never in
 
 ## 3. Tokens and hosts
 
-Terraform and the REST API use an API token (`wxt_...`) from **Admin Settings** > **API Tokens**. A token belongs to one organization, so use one token per organization or environment. Never print a token, write it into a file in the repo or put it in Terraform code; read it from `WILLOW_API_TOKEN` or a secret manager.
+Terraform and the REST API use an API token (`wxt_...`) from **Admin Settings** > **API Tokens**. A token belongs to one organization and can hold several scopes. If environments are separate Willow organizations, use one token for each. Never print a token, write it into a file in the repo or put it in Terraform code; read it from `WILLOW_API_TOKEN` or a secret manager.
 
 | Needed for | Scope |
 |---|---|
@@ -57,17 +58,18 @@ Terraform and the REST API use an API token (`wxt_...`) from **Admin Settings** 
 
 Hosts: `https://app.withwillow.ai` (US, default), `https://app.eu.withwillow.ai` (EU), or the customer's own admin hostname when self-hosted (`WILLOW_HOST` / provider `host`).
 
-The Willow Admin MCP server uses the caller's own admin permissions instead of scopes, and is added under **Build** > **MCP Servers** > **Add MCP Server** > **Willow Admin**. Its delete tools are off by default.
+The Willow Admin MCP server uses the caller's own admin permissions instead of scopes, and is added under **Build** > **MCP Servers** > **Add MCP Server** > **Willow Admin**. Its delete tools are off by default; an admin turns them on in that server's tool list in the dashboard.
 
 ## 4. Willow rules that are easy to get wrong
 
 - **Provider source.** With the Terraform CLI write the full address `registry.opentofu.org/withwillowai/willow`; plain `withwillowai/willow` only resolves in OpenTofu.
 - **Settings are singletons.** `willow_sso`, `willow_ai_provider`, `willow_log_providers` and `willow_otlp_export` each represent the organization's only copy of that setting. Applying one takes over the current value; `terraform destroy` resets it to Willow's default. Import the existing setting first if the user wants to keep it.
 - **Secrets are write-only.** Willow never returns API keys, client secrets, header values or log transport tokens. After an import, the first apply rewrites them from the configuration.
-- **Tunnel secret appears once.** `willow_gateway.auth_secret` is returned only on create. Wire it straight into the run service's `webrix-secrets` Kubernetes secret (`AUTH_SECRET`). After an import it is null; `terraform apply -replace` issues a new one and, for a tunnel, a new URL.
+- **Tunnel secret appears once.** `willow_gateway.auth_secret` is returned only on create. Wire it into the run service's `webrix-secrets` Kubernetes secret (`AUTH_SECRET`) in the same configuration, so nobody copies it by hand. It is also stored in Terraform state, like every secret here, so the state must be remote and encrypted. If `webrix-secrets` already exists, import it and keep its other keys; restart the run pods after the secret changes. After an import of the gateway the secret is null; `terraform apply -replace` issues a new one and, for a tunnel, a new URL.
 - **Group lists are authoritative.** `mcp_server_ids` and `toolkit_ids` on `willow_group` replace what the dashboard set. Leave them out to manage access in the dashboard. Reference servers Terraform doesn't own with the `willow_mcp_server` / `willow_group` data sources.
 - **Publishing needs permission.** Creating an active MCP server or toolkit needs the publish permission; without it the object is saved as a draft.
-- **Enforcing SSO can lock admins out.** Test the identity provider with `enforce_sso = false` first. Willow refuses to delete or demote the last owner.
+- **Admin role scopes** come from a fixed list (such as `audit:read`, `monitor:read`, `users:read`). Look up the list in the Willow docs page "Roles" before writing a custom role. Built-in roles: `owner` (everything), `security` (guards, monitoring, audit, publishing), `it` (integrations, toolkits, skills, users), `readonly`.
+- **Enforcing SSO can lock admins out.** It applies to admin sign-in to the Willow console. Test the identity provider with `enforce_sso = false` first. Willow refuses to delete or demote the last owner.
 - **The default gateway** moves by setting `default = true` on another gateway, never by setting `false`. Make a gateway the default only once its run service is healthy, because that switches users' traffic.
 - **Some changes replace the object.** A new `slug` on an MCP server or background agent, or a new `email` on an admin, deletes and recreates it: users reconnect to the server, the agent gets a new secret, the admin is invited again. Warn before applying.
 

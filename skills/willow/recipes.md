@@ -159,7 +159,7 @@ resource "willow_guard" "no_cloud_keys" {
 
 ## Create a Willow Tunnel for a hybrid deployment
 
-Needs `gateway:write`. The run service dials out, so it needs no inbound access. Pass the secret straight to Kubernetes so it never lands in a file:
+Needs `gateway:write`. The run service dials out, so it needs no inbound access. Pass the secret straight to Kubernetes so nobody copies it by hand (it is still in Terraform state, so keep state encrypted):
 
 ```hcl
 resource "willow_gateway" "prod" {
@@ -177,11 +177,13 @@ resource "kubernetes_secret_v1" "webrix" {
 }
 ```
 
+If `webrix-secrets` already exists, import it first (`terraform import kubernetes_secret_v1.webrix willow/webrix-secrets`) and keep its other keys in `data`. Restart the run pods after the secret changes.
+
 For a run service at your own URL, use `url = "https://mcp.example.com"` instead of `tunnel`. Full walkthrough: Willow docs, "Hybrid deployment".
 
 ## Add admins and a custom role
 
-Needs `identity:write`.
+Needs `identity:write`. `name` and `email` are required on an admin; ask for the name if the user only gave an email.
 
 ```hcl
 resource "willow_admin_role" "auditors" {
@@ -287,4 +289,4 @@ Other endpoints: `/api/groups`, `/api/toolkits`, `/api/guards`, `/api/background
 
 ## Willow Admin MCP
 
-When the Willow Admin MCP server is connected, call its tools directly. Read before you write: `List MCP Servers` (with `search`), then `Create MCP Server` or `Update MCP Server`; `List Groups`, then `Add Integrations to Group` to give access. Read each tool's input schema rather than guessing fields. Delete tools are off by default; if one is missing, tell the user an admin must enable it rather than working around it.
+When the Willow Admin MCP server is connected, call its tools directly. Read before you write: `List MCP Servers` (with `search`), then `Create MCP Server` or `Update MCP Server`; `List Groups`, then `Add Integrations to Group` to give access (it adds servers by slug and leaves the group's other servers alone). Read each tool's input schema rather than guessing fields. Delete tools are off by default; if one is missing, tell the user an admin must enable it rather than working around it.
