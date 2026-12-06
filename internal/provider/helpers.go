@@ -87,12 +87,20 @@ func syncJSON(current jsontypes.Normalized, remote json.RawMessage) jsontypes.No
 
 // compactJSON matches the formatting of jsonencode(), so imported values
 // compare equal to the configuration that would produce them.
+// compactJSON writes raw the way jsonencode() does, with sorted keys, so an
+// imported value matches the configuration byte for byte.
 func compactJSON(raw []byte) jsontypes.Normalized {
-	var buf bytes.Buffer
-	if err := json.Compact(&buf, raw); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
 		return jsontypes.NewNormalizedValue(string(raw))
 	}
-	return jsontypes.NewNormalizedValue(buf.String())
+	out, err := json.Marshal(v)
+	if err != nil {
+		return jsontypes.NewNormalizedValue(string(raw))
+	}
+	return jsontypes.NewNormalizedValue(string(out))
 }
 
 // project keeps only the parts of got that shape also has: object keys that

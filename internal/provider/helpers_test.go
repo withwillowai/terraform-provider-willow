@@ -38,6 +38,14 @@ func TestSyncJSON(t *testing.T) {
 	}
 }
 
+func TestCompactJSONMatchesJSONEncode(t *testing.T) {
+	got := compactJSON([]byte("{\n  \"type\": \"regex\",\n  \"config\": {\"pattern\": \"<a>\", \"certainty\": 10},\n  \"big\": 12345678901234567890\n}")).ValueString()
+	want := `{"big":12345678901234567890,"config":{"certainty":10,"pattern":"\u003ca\u003e"},"type":"regex"}`
+	if got != want {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+}
+
 func TestKeepHintedSecret(t *testing.T) {
 	configured := map[string]string{"Authorization": "Bearer a-long-enough-token", "X": "short"}
 	cases := []struct{ key, remote, want string }{
