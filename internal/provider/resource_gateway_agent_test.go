@@ -216,7 +216,7 @@ func TestAccBackgroundAgent(t *testing.T) {
 				ImportState:       true,
 				ImportStateId:     "triage",
 				ImportStateVerify: true,
-				// Import can't know which JSON keys the config manages.
+				// Import reads the full JSON, including keys Willow adds that the config doesn't set.
 				ImportStateVerifyIgnore: []string{"secret", "platform_config", "capabilities", "settings"},
 			},
 		},

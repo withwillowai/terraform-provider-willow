@@ -302,4 +302,18 @@ func (r *backgroundAgentResource) ImportState(ctx context.Context, req resource.
 		return
 	}
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), agent.ID)...)
+	// Imported in full so the first plan shows what Willow stores, ready to
+	// copy into the configuration.
+	for attr, raw := range map[string]json.RawMessage{
+		"platform_config": agent.PlatformConfig,
+		"capabilities":    agent.Capabilities,
+		"triggers":        agent.Triggers,
+		"settings":        agent.Settings,
+	} {
+		v := compactJSON(raw)
+		if s := v.ValueString(); s == "" || s == "null" || s == "[]" || s == "{}" {
+			continue
+		}
+		resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root(attr), v)...)
+	}
 }
