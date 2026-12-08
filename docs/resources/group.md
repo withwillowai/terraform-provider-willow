@@ -48,7 +48,7 @@ data "willow_mcp_server" "slack" {
 - `auto_assign_skills` (Boolean) Give the group every new skill. Left unmanaged when not set.
 - `auto_assign_toolkits` (Boolean) Give the group every new toolkit. Left unmanaged when not set.
 - `auto_assign_users` (Boolean) Add every new user to the group. Left unmanaged when not set.
-- `mcp_server_ids` (Set of String) IDs of the MCP servers the group can use. Authoritative: servers added in the dashboard are removed. Leave unset to manage access elsewhere. Do not combine with auto_assign_mcps = true.
+- `mcp_server_ids` (Set of String) IDs of the MCP servers the group can use. Authoritative: servers added in the dashboard are removed. Leave unset to manage access elsewhere, for example with willow_group_mcp_server. Do not combine with auto_assign_mcps = true.
 - `show_draft_mcps` (Boolean) Show draft MCP servers to the group. Left unmanaged when not set.
 - `show_draft_skills` (Boolean) Show draft skills to the group. Left unmanaged when not set.
 - `show_draft_toolkits` (Boolean) Show draft toolkits to the group. Left unmanaged when not set.
