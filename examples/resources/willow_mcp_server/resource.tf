@@ -26,3 +26,36 @@ resource "willow_mcp_server" "postgres" {
   }
   timeout_ms = 120000
 }
+
+# A built-in connector server added in the dashboard (here Kubernetes), now
+# managed here. Connector servers can't be created by Terraform: import them.
+# The org-shared key is write-only, so it can come from wherever you keep
+# secrets: a Kubernetes secret as below, AWS Secrets Manager
+# (aws_secretsmanager_secret_version), Vault (vault_kv_secret_v2) or a
+# sensitive variable.
+data "kubernetes_secret_v1" "k8s_mcp" {
+  metadata {
+    name      = "willow-kubernetes-mcp"
+    namespace = "terraform"
+  }
+}
+
+resource "willow_mcp_server" "kubernetes" {
+  slug = "kubernetes"
+  name = "Kubernetes"
+
+  settings = {
+    clusterUrl = data.aws_eks_cluster.prod.endpoint
+    ca         = base64decode(data.aws_eks_cluster.prod.certificate_authority[0].data)
+  }
+
+  auth = {
+    type    = "apiKey"
+    api_key = data.kubernetes_secret_v1.k8s_mcp.data["api-key"]
+  }
+}
+
+import {
+  to = willow_mcp_server.kubernetes
+  id = "kubernetes"
+}

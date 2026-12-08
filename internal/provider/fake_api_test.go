@@ -166,7 +166,7 @@ func (f *fakeWillow) mcpServers(w http.ResponseWriter, method, slug string, body
 		}
 		if a, ok := s["auth_settings"].(map[string]any); ok {
 			safe := map[string]any{}
-			for _, k := range []string{"authType", "clientId", "authUrl", "tokenUrl", "howtoMarkdown"} {
+			for _, k := range []string{"authType", "clientId", "authUrl", "tokenUrl", "howtoMarkdown", "apiKeyResetDeadline"} {
 				if v, ok := a[k]; ok {
 					safe[k] = v
 				}
@@ -186,7 +186,7 @@ func (f *fakeWillow) mcpServers(w http.ResponseWriter, method, slug string, body
 		}
 		s := map[string]any{
 			"id": newID(), "slug": slug, "name": body["name"], "description": body["description"],
-			"logo_url": body["logo_url"], "status": status, "mcp_proxy": prettify(body["mcp_proxy"]),
+			"logo_url": body["logo_url"], "status": status, "mcp_proxy": prettify(body["mcp_proxy"]), "connector_id": client.ProxyConnectorID,
 			"auth_settings": body["auth_settings"], "request_settings": body["request_settings"],
 			"metadata": body["metadata"], "managed_by": body["managed_by"],
 		}
@@ -215,6 +215,12 @@ func (f *fakeWillow) mcpServers(w http.ResponseWriter, method, slug string, body
 			}
 			if k == "request_settings" {
 				v = keepMaskedHeaders(s["request_settings"], v)
+			}
+			// Like mcp-s-app: a missing apiKey keeps the stored one.
+			if a, ok := v.(map[string]any); ok && k == "auth_settings" && a["authType"] == "apiKey" && a["apiKey"] == nil {
+				if prev, ok := s["auth_settings"].(map[string]any); ok && prev["authType"] == "apiKey" {
+					a["apiKey"] = prev["apiKey"]
+				}
 			}
 			s[k] = v
 		}

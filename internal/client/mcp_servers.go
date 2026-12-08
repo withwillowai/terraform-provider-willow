@@ -56,7 +56,15 @@ type AuthSettings struct {
 	TokenURL      *string         `json:"tokenUrl,omitempty"`
 	HowtoMarkdown *string         `json:"howtoMarkdown,omitempty"`
 	Client        json.RawMessage `json:"client,omitempty"`
+	// A connector's org-shared key (apiKey). Write-only: left out, Willow keeps
+	// the stored one.
+	APIKey              *string `json:"apiKey,omitempty"`
+	APIKeyResetDeadline *string `json:"apiKeyResetDeadline,omitempty"`
 }
+
+// ProxyConnectorID is the connector of a custom (proxied) MCP server; any
+// other connector is a built-in one such as kubernetes.
+const ProxyConnectorID = "proxy-mcp"
 
 type McpServer struct {
 	ID              string           `json:"id"`
@@ -65,6 +73,7 @@ type McpServer struct {
 	Description     string           `json:"description"`
 	LogoURL         *string          `json:"logo_url"`
 	Status          string           `json:"status"`
+	ConnectorID     string           `json:"connector_id"`
 	McpProxy        *string          `json:"mcp_proxy"`
 	AuthSettings    *AuthSettings    `json:"auth_settings"`
 	RequestSettings *RequestSettings `json:"request_settings"`
@@ -78,7 +87,7 @@ type McpServerInput struct {
 	Description     string           `json:"description"`
 	LogoURL         *string          `json:"logo_url,omitempty"`
 	Status          string           `json:"status,omitempty"`
-	McpProxy        string           `json:"mcp_proxy"`
+	McpProxy        string           `json:"mcp_proxy,omitempty"`
 	AuthSettings    *AuthSettings    `json:"auth_settings,omitempty"`
 	RequestSettings *RequestSettings `json:"request_settings,omitempty"`
 	Metadata        json.RawMessage  `json:"metadata,omitempty"`
