@@ -95,6 +95,34 @@ resource "willow_mcp_server" "github" {
 
 `auth.type` is `none`, `proxy-passthrough`, `proxy-api-key` or `proxy-oauth`. A server with no `auth` block needs no sign-in. Leave `status` out to publish it (`active`), or set `status = "draft"` to test first.
 
+## Manage a built-in connector server (Kubernetes, ...)
+
+Terraform can't create a built-in connector server: add it in the dashboard, then import it. Leave `config` out, copy its settings, and use `auth.type = "apiKey"` when it uses one org-shared key. `api_key` is write-only, so take it from your secret store:
+
+```hcl
+resource "willow_mcp_server" "kubernetes" {
+  slug = "kubernetes"
+  name = "Kubernetes"
+
+  settings = {
+    clusterUrl = data.aws_eks_cluster.prod.endpoint
+    ca         = base64decode(data.aws_eks_cluster.prod.certificate_authority[0].data)
+  }
+
+  auth = {
+    type    = "apiKey"
+    api_key = data.kubernetes_secret_v1.k8s_mcp.data["api-key"]
+  }
+}
+
+import {
+  to = willow_mcp_server.kubernetes
+  id = "kubernetes"
+}
+```
+
+Leaving `api_key` out keeps the key stored in Willow. A key changed in the dashboard doesn't show in a plan.
+
 ## Add a stdio MCP server from an mcp.json file
 
 Keep the JSON file as the source of truth:

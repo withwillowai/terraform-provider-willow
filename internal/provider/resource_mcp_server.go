@@ -38,6 +38,8 @@ type mcpServerAuthModel struct {
 	TokenURL      types.String         `tfsdk:"token_url"`
 	HowtoMarkdown types.String         `tfsdk:"howto_markdown"`
 	Client        jsontypes.Normalized `tfsdk:"client"`
+	APIKey        types.String         `tfsdk:"api_key"`
+	APIKeyReset   types.String         `tfsdk:"api_key_reset_deadline"`
 }
 
 type mcpServerModel struct {
@@ -47,6 +49,7 @@ type mcpServerModel struct {
 	Description      types.String         `tfsdk:"description"`
 	LogoURL          types.String         `tfsdk:"logo_url"`
 	Status           types.String         `tfsdk:"status"`
+	Connector        types.String         `tfsdk:"connector"`
 	Config           jsontypes.Normalized `tfsdk:"config"`
 	Auth             *mcpServerAuthModel  `tfsdk:"auth"`
 	Headers          types.Map            `tfsdk:"headers"`
@@ -68,7 +71,8 @@ func (r *mcpServerResource) Metadata(_ context.Context, req resource.MetadataReq
 
 func (r *mcpServerResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "An org-level MCP server (custom or proxied). Published servers are unpublished before they are destroyed.",
+		Description: "An org-level MCP server: a custom (proxied) server, or an imported built-in connector server such as kubernetes. " +
+			"Published servers are unpublished before they are destroyed.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:      true,
@@ -91,10 +95,16 @@ func (r *mcpServerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 				Description: "active (published to users) or draft. Defaults to active.",
 				Validators:  []validator.String{stringvalidator.OneOf("active", "draft")},
 			},
+			"connector": schema.StringAttribute{
+				Computed:      true,
+				Description:   "The server's connector: proxy-mcp for a custom server, or a built-in connector such as kubernetes.",
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+			},
 			"config": schema.StringAttribute{
 				CustomType: jsontypes.NormalizedType{},
-				Required:   true,
-				Description: "The MCP server definition as JSON, the same shape as an mcp.json entry " +
+				Optional:   true,
+				Description: "Required for a custom server; leave out for a built-in connector server, which can only be imported. " +
+					"The MCP server definition as JSON, the same shape as an mcp.json entry " +
 					"(for example jsonencode({ url = \"https://...\" }) or jsonencode({ command = \"npx\", args = [...] })). " +
 					"Willow returns credentials in it (env values, URL query values, secret arguments) redacted, " +
 					"so a credential changed outside Terraform is not detected.",
@@ -105,7 +115,9 @@ func (r *mcpServerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 				Attributes: map[string]schema.Attribute{
 					"type": schema.StringAttribute{
 						Required:   true,
-						Validators: []validator.String{stringvalidator.OneOf("none", "proxy-passthrough", "proxy-api-key", "proxy-oauth")},
+						Validators: []validator.String{stringvalidator.OneOf("none", "proxy-passthrough", "proxy-api-key", "proxy-oauth", "apiKey")},
+						Description: "none, proxy-passthrough, proxy-api-key or proxy-oauth for a custom server; " +
+							"apiKey for a built-in connector server that uses one org-shared key.",
 					},
 					"client_id":      schema.StringAttribute{Optional: true, Description: "OAuth client ID (proxy-oauth)."},
 					"auth_url":       schema.StringAttribute{Optional: true, Description: "OAuth authorization URL (proxy-oauth)."},
@@ -117,6 +129,16 @@ func (r *mcpServerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 						Sensitive:  true,
 						Description: "OAuth client registration as JSON, such as jsonencode({ client_secret = var.secret }) (proxy-oauth). " +
 							"Write-only: Willow never returns it, so changes made outside Terraform are not detected.",
+					},
+					"api_key": schema.StringAttribute{
+						Optional:  true,
+						Sensitive: true,
+						Description: "The org-shared key (apiKey), such as a Kubernetes service-account token. Write-only: Willow never returns it, " +
+							"so a key changed in the dashboard is not detected. Left out, Willow keeps the stored key.",
+					},
+					"api_key_reset_deadline": schema.StringAttribute{
+						Optional:    true,
+						Description: "Date (ISO 8601) by which the key must be replaced; admins are alerted as it nears (apiKey).",
 					},
 				},
 			},
@@ -170,6 +192,8 @@ func (r *mcpServerResource) toInput(ctx context.Context, m mcpServerModel) (clie
 		McpProxy:    m.Config.ValueString(),
 		Metadata:    rawJSON(m.Metadata),
 	}
+	builtin := !m.Connector.IsNull() && !m.Connector.IsUnknown() &&
+		m.Connector.ValueString() != client.ProxyConnectorID
 	// Explicit empty values clear anything set outside Terraform.
 	if in.LogoURL == nil {
 		empty := ""
@@ -191,13 +215,16 @@ func (r *mcpServerResource) toInput(ctx context.Context, m mcpServerModel) (clie
 	rs := &client.RequestSettings{
 		Headers: make([]client.Header, 0, len(keys)),
 		BaseURL: stringPtr(m.BaseURL),
-		ProxySettings: &client.ProxySettings{
+	}
+	// Proxy settings only apply to a custom server.
+	if !builtin {
+		rs.ProxySettings = &client.ProxySettings{
 			DisableTools:     m.DisableTools.ValueBool(),
 			DisableResources: m.DisableResources.ValueBool(),
 			DisablePrompts:   m.DisablePrompts.ValueBool(),
 			AutoSyncTools:    m.AutoSyncTools.ValueBool(),
 			LocalMcp:         m.LocalMcp.ValueBool(),
-		},
+		}
 	}
 	for _, k := range keys {
 		rs.Headers = append(rs.Headers, client.Header{Key: k, Value: headers[k]})
@@ -225,6 +252,10 @@ func (r *mcpServerResource) toInput(ctx context.Context, m mcpServerModel) (clie
 			HowtoMarkdown: stringPtr(m.Auth.HowtoMarkdown),
 			Client:        rawJSON(m.Auth.Client),
 		}
+		if in.AuthSettings.AuthType == "apiKey" {
+			in.AuthSettings.APIKey = stringPtr(m.Auth.APIKey)
+			in.AuthSettings.APIKeyResetDeadline = stringPtr(m.Auth.APIKeyReset)
+		}
 		if in.AuthSettings.AuthType == "proxy-oauth" && in.AuthSettings.Client == nil {
 			in.AuthSettings.Client = []byte("{}")
 		}
@@ -245,6 +276,7 @@ func (r *mcpServerResource) apply(ctx context.Context, s *client.McpServer, m *m
 		m.LogoURL = stringOrNull(s.LogoURL)
 	}
 	m.Status = types.StringValue(s.Status)
+	m.Connector = types.StringValue(s.ConnectorID)
 	if s.McpProxy != nil {
 		if m.Config.IsNull() || m.Config.IsUnknown() {
 			m.Config = compactJSON([]byte(*s.McpProxy))
@@ -260,8 +292,10 @@ func (r *mcpServerResource) apply(ctx context.Context, s *client.McpServer, m *m
 
 	if a := s.AuthSettings; a != nil && a.AuthType != "" && a.AuthType != "none" {
 		prevClient := jsontypes.NewNormalizedNull()
+		prevAPIKey := types.StringNull()
 		if m.Auth != nil {
 			prevClient = m.Auth.Client
+			prevAPIKey = m.Auth.APIKey
 		}
 		m.Auth = &mcpServerAuthModel{
 			Type:          types.StringValue(a.AuthType),
@@ -270,6 +304,8 @@ func (r *mcpServerResource) apply(ctx context.Context, s *client.McpServer, m *m
 			TokenURL:      stringOrNull(a.TokenURL),
 			HowtoMarkdown: stringOrNull(a.HowtoMarkdown),
 			Client:        prevClient,
+			APIKey:        prevAPIKey,
+			APIKeyReset:   stringOrNull(a.APIKeyResetDeadline),
 		}
 	} else if m.Auth != nil && m.Auth.Type.ValueString() != "none" {
 		m.Auth = nil
@@ -336,6 +372,11 @@ func (r *mcpServerResource) Create(ctx context.Context, req resource.CreateReque
 	var plan mcpServerModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+	if plan.Config.IsNull() {
+		resp.Diagnostics.AddAttributeError(path.Root("config"), "config is required to create an MCP server",
+			"Only custom servers can be created. A built-in connector server, such as kubernetes, is added in the dashboard and then imported.")
 		return
 	}
 	in, diags := r.toInput(ctx, plan)
