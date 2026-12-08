@@ -108,7 +108,7 @@ func TestAccMcpServerCreateNeedsConfig(t *testing.T) {
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: protoV6ProviderFactories,
 		Steps: []resource.TestStep{{
-			Config:      providerBlock(f) + `
+			Config: providerBlock(f) + `
 resource "willow_mcp_server" "x" {
   slug = "x"
   name = "X"
