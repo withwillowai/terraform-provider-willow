@@ -172,6 +172,9 @@ func TestAccBackgroundAgent(t *testing.T) {
 						if a["status"] != "disabled" {
 							return fmt.Errorf("stored status = %v", a["status"])
 						}
+						if a["managed_by"] != "terraform" {
+							return fmt.Errorf("stored managed_by = %v", a["managed_by"])
+						}
 						if n := len(a["triggers"].([]any)); n != 1 {
 							return fmt.Errorf("stored %d triggers", n)
 						}
