@@ -38,6 +38,7 @@ type BackgroundAgentInput struct {
 	Capabilities     json.RawMessage `json:"capabilities,omitempty"`
 	Triggers         json.RawMessage `json:"triggers,omitempty"`
 	Settings         json.RawMessage `json:"settings,omitempty"`
+	ManagedBy        *string         `json:"managed_by,omitempty"`
 }
 
 func agentPath(id string) string {
@@ -61,6 +62,8 @@ func (c *Client) GetBackgroundAgentBySlug(ctx context.Context, slug string) (*Ba
 }
 
 func (c *Client) CreateBackgroundAgent(ctx context.Context, in BackgroundAgentInput) (*BackgroundAgent, error) {
+	managedBy := ManagedBy
+	in.ManagedBy = &managedBy
 	var out envelope[BackgroundAgent]
 	if err := c.do(ctx, http.MethodPost, "/api/background-agents", nil, in, &out); err != nil {
 		return nil, err
@@ -69,6 +72,8 @@ func (c *Client) CreateBackgroundAgent(ctx context.Context, in BackgroundAgentIn
 }
 
 func (c *Client) UpdateBackgroundAgent(ctx context.Context, id string, in BackgroundAgentInput) (*BackgroundAgent, error) {
+	managedBy := ManagedBy
+	in.ManagedBy = &managedBy
 	var out envelope[BackgroundAgent]
 	if err := c.do(ctx, http.MethodPatch, agentPath(id), nil, in, &out); err != nil {
 		return nil, err
