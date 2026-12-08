@@ -122,7 +122,25 @@ resource "willow_group" "engineering" {
 }
 ```
 
-The lists are authoritative. For a group provisioned by SCIM, look it up with `data "willow_group"` by name instead of managing it.
+The lists are authoritative.
+
+For a group provisioned by SCIM (Okta, Azure AD), don't declare a `willow_group`: it already exists and the identity provider owns it. Look it up and grant access one server or toolkit at a time. Each link leaves the group's other access alone, and destroying it only takes that access away:
+
+```hcl
+data "willow_group" "sales" { name = "Okta: Sales" }
+
+resource "willow_group_mcp_server" "sales_github" {
+  group_id      = data.willow_group.sales.id
+  mcp_server_id = willow_mcp_server.github.id
+}
+
+resource "willow_group_toolkit" "sales_triage" {
+  group_id   = data.willow_group.sales.id
+  toolkit_id = willow_toolkit.triage.id
+}
+```
+
+Use either these link resources or the lists on `willow_group` for a given group, not both.
 
 ## Restrict tools with a toolkit
 
@@ -254,6 +272,7 @@ resource "willow_otlp_export" "coralogix" {
 ```sh
 terraform import willow_mcp_server.github github          # slug
 terraform import willow_group.engineering Engineering     # name or ID
+terraform import willow_group_mcp_server.sales_github <group-id>/<mcp-server-id>
 terraform import willow_toolkit.triage triage             # slug or ID
 terraform import willow_guard.no_cloud_keys no-cloud-keys # slug
 terraform import willow_gateway.prod <gateway-id>

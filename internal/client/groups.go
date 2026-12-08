@@ -102,3 +102,25 @@ func (c *Client) UpdateGroup(ctx context.Context, currentName string, in GroupIn
 func (c *Client) DeleteGroup(ctx context.Context, name string) error {
 	return c.do(ctx, http.MethodDelete, "/api/groups", url.Values{"name": {name}}, nil, nil)
 }
+
+// GroupAccessKind is what a group grants access to, as named in the API path.
+type GroupAccessKind string
+
+const (
+	GroupMcpServers GroupAccessKind = "integrations"
+	GroupToolkits   GroupAccessKind = "toolkits"
+)
+
+func groupAccessPath(groupName string, kind GroupAccessKind, id string) string {
+	return "/api/groups/" + url.PathEscape(groupName) + "/" + string(kind) + "/" + url.PathEscape(id)
+}
+
+// AddGroupAccess gives the group one MCP server or toolkit and leaves the
+// rest of its list alone. The group is addressed by its current name.
+func (c *Client) AddGroupAccess(ctx context.Context, groupName string, kind GroupAccessKind, id string) error {
+	return c.do(ctx, http.MethodPut, groupAccessPath(groupName, kind, id), nil, nil, nil)
+}
+
+func (c *Client) RemoveGroupAccess(ctx context.Context, groupName string, kind GroupAccessKind, id string) error {
+	return c.do(ctx, http.MethodDelete, groupAccessPath(groupName, kind, id), nil, nil, nil)
+}

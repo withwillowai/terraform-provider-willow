@@ -3,12 +3,12 @@
 page_title: "willow_group Resource - willow"
 subcategory: ""
 description: |-
-  A Willow group and the MCP servers and toolkits its members can use. User membership is not managed here: it usually comes from SCIM or the identity provider.
+  A Willow group and the MCP servers and toolkits its members can use. User membership is not managed here: it usually comes from SCIM or the identity provider. For a group SCIM provisions, don't declare it here: look it up with the willow_group data source and grant access with willow_group_mcp_server and willow_group_toolkit.
 ---
 
 # willow_group (Resource)
 
-A Willow group and the MCP servers and toolkits its members can use. User membership is not managed here: it usually comes from SCIM or the identity provider.
+A Willow group and the MCP servers and toolkits its members can use. User membership is not managed here: it usually comes from SCIM or the identity provider. For a group SCIM provisions, don't declare it here: look it up with the willow_group data source and grant access with willow_group_mcp_server and willow_group_toolkit.
 
 ## Example Usage
 

@@ -93,6 +93,8 @@ func (p *willowProvider) Resources(_ context.Context) []func() resource.Resource
 	return []func() resource.Resource{
 		NewMcpServerResource,
 		NewGroupResource,
+		NewGroupMcpServerResource,
+		NewGroupToolkitResource,
 		NewToolkitResource,
 		NewGuardResource,
 		NewGatewayResource,
