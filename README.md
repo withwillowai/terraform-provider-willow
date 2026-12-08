@@ -27,6 +27,8 @@ resource "willow_group" "engineering" {
 |----------|-------------|
 | `willow_mcp_server` | `willow_mcp_server` |
 | `willow_group` | `willow_group` |
+| `willow_group_mcp_server` | |
+| `willow_group_toolkit` | |
 | `willow_toolkit` | |
 | `willow_guard` | |
 | `willow_gateway` | |

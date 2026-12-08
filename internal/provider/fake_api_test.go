@@ -108,6 +108,11 @@ func (f *fakeWillow) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if rest, ok := strings.CutPrefix(r.URL.Path, "/api/groups/"); ok {
+		f.groupAccessRoute(w, r.Method, rest)
+		return
+	}
+
 	switch r.URL.Path {
 	case "/api/mcp-servers":
 		f.mcpServers(w, r.Method, q.Get("slug"), body)
@@ -373,9 +378,68 @@ func (f *fakeWillow) groupsRoute(w http.ResponseWriter, method string, q map[str
 			errJSON(w, 404, "Group not found")
 			return
 		}
+		if s, _ := g["settings"].(map[string]any); s["scimExternalId"] != nil {
+			errJSON(w, 409, "This group is managed by your identity provider via SCIM.")
+			return
+		}
 		delete(f.groups, g["id"].(string))
 		writeJSON(w, 200, map[string]string{"message": "deleted"})
 	}
+}
+
+// groupAccessRoute serves PUT and DELETE /api/groups/<name>/<kind>/<id>.
+func (f *fakeWillow) groupAccessRoute(w http.ResponseWriter, method, rest string) {
+	parts := strings.Split(rest, "/")
+	if len(parts) < 3 {
+		errJSON(w, 404, "no route")
+		return
+	}
+	name := strings.Join(parts[:len(parts)-2], "/")
+	kind, id := parts[len(parts)-2], parts[len(parts)-1]
+	key := map[string]string{"integrations": "integration_ids", "toolkits": "toolkit_ids"}[kind]
+	if key == "" {
+		errJSON(w, 404, "no route")
+		return
+	}
+	var g map[string]any
+	for _, candidate := range f.groups {
+		if candidate["name"] == name {
+			g = candidate
+		}
+	}
+	if g == nil {
+		errJSON(w, 404, "Group not found: "+name)
+		return
+	}
+	current, _ := g[key].([]any)
+	kept := []any{}
+	for _, v := range current {
+		if v != id {
+			kept = append(kept, v)
+		}
+	}
+	switch method {
+	case http.MethodPut:
+		exists := false
+		if kind == "toolkits" {
+			_, exists = f.toolkits[id]
+		} else {
+			for _, s := range f.servers {
+				exists = exists || s["id"] == id
+			}
+		}
+		if !exists {
+			errJSON(w, 404, "Not found: "+id)
+			return
+		}
+		g[key] = append(kept, id)
+	case http.MethodDelete:
+		g[key] = kept
+	default:
+		errJSON(w, 405, "method not allowed")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"data": map[string]bool{"success": true}})
 }
 
 func (f *fakeWillow) toolkitsRoute(w http.ResponseWriter, method string, q map[string][]string, body map[string]any) {

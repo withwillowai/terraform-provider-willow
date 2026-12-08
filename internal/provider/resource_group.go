@@ -56,7 +56,9 @@ func optionalBool(description string) schema.BoolAttribute {
 func (r *groupResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "A Willow group and the MCP servers and toolkits its members can use. " +
-			"User membership is not managed here: it usually comes from SCIM or the identity provider.",
+			"User membership is not managed here: it usually comes from SCIM or the identity provider. " +
+			"For a group SCIM provisions, don't declare it here: look it up with the willow_group data source " +
+			"and grant access with willow_group_mcp_server and willow_group_toolkit.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:      true,
@@ -67,7 +69,8 @@ func (r *groupResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 				ElementType: types.StringType,
 				Optional:    true,
 				Description: "IDs of the MCP servers the group can use. Authoritative: servers added in the dashboard are removed. " +
-					"Leave unset to manage access elsewhere. Do not combine with auto_assign_mcps = true.",
+					"Leave unset to manage access elsewhere, for example with willow_group_mcp_server. " +
+					"Do not combine with auto_assign_mcps = true.",
 			},
 			"toolkit_ids": schema.SetAttribute{
 				ElementType: types.StringType,
