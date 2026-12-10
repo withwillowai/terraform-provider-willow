@@ -34,6 +34,8 @@ type fakeWillow struct {
 	admins     []map[string]any
 	roles      map[string]map[string]any // by id
 	settings   map[string]map[string]any // by API path
+	policies   map[string]map[string]any // by id
+	userIDs    map[string]string         // by email
 	srv        *httptest.Server
 }
 
@@ -51,6 +53,8 @@ func newFakeWillow(t *testing.T) *fakeWillow {
 		admins:     []map[string]any{{"id": newID(), "name": "Root", "email": "root@acme.com", "role": "owner", "role_id": nil}},
 		roles:      map[string]map[string]any{},
 		settings:   map[string]map[string]any{},
+		policies:   map[string]map[string]any{},
+		userIDs:    map[string]string{},
 	}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.handle))
 	t.Cleanup(f.srv.Close)
@@ -108,6 +112,10 @@ func (f *fakeWillow) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if rest, ok := strings.CutPrefix(r.URL.Path, "/api/unified-policies"); ok {
+		f.policiesRoute(w, r.Method, strings.TrimPrefix(rest, "/"), q.Get("type"))
+		return
+	}
 	if rest, ok := strings.CutPrefix(r.URL.Path, "/api/groups/"); ok {
 		f.groupAccessRoute(w, r.Method, rest)
 		return

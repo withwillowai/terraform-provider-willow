@@ -95,6 +95,7 @@ func (p *willowProvider) Resources(_ context.Context) []func() resource.Resource
 		NewGroupResource,
 		NewGroupMcpServerResource,
 		NewGroupToolkitResource,
+		NewPolicyUserResource,
 		NewToolkitResource,
 		NewGuardResource,
 		NewGatewayResource,
@@ -112,6 +113,7 @@ func (p *willowProvider) DataSources(_ context.Context) []func() datasource.Data
 	return []func() datasource.DataSource{
 		NewMcpServerDataSource,
 		NewGroupDataSource,
+		NewPolicyDataSource,
 	}
 }
 
