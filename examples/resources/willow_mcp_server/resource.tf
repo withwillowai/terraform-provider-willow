@@ -28,7 +28,8 @@ resource "willow_mcp_server" "postgres" {
 }
 
 # A built-in connector server added in the dashboard (here Kubernetes), now
-# managed here. Connector servers can't be created by Terraform: import them.
+# managed here through an import. To create one instead, set connector (such
+# as connector = "kubernetes") and drop the import block.
 # The org-shared key is write-only, so it can come from wherever you keep
 # secrets: a Kubernetes secret as below, AWS Secrets Manager
 # (aws_secretsmanager_secret_version), Vault (vault_kv_secret_v2) or a

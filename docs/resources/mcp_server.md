@@ -3,12 +3,12 @@
 page_title: "willow_mcp_server Resource - willow"
 subcategory: ""
 description: |-
-  An org-level MCP server: a custom (proxied) server, or an imported built-in connector server such as kubernetes. Published servers are unpublished before they are destroyed.
+  An org-level MCP server: a custom (proxied) server, or a built-in connector server such as kubernetes. Published servers are unpublished before they are destroyed.
 ---
 
 # willow_mcp_server (Resource)
 
-An org-level MCP server: a custom (proxied) server, or an imported built-in connector server such as kubernetes. Published servers are unpublished before they are destroyed.
+An org-level MCP server: a custom (proxied) server, or a built-in connector server such as kubernetes. Published servers are unpublished before they are destroyed.
 
 ## Example Usage
 
@@ -43,7 +43,8 @@ resource "willow_mcp_server" "postgres" {
 }
 
 # A built-in connector server added in the dashboard (here Kubernetes), now
-# managed here. Connector servers can't be created by Terraform: import them.
+# managed here through an import. To create one instead, set connector (such
+# as connector = "kubernetes") and drop the import block.
 # The org-shared key is write-only, so it can come from wherever you keep
 # secrets: a Kubernetes secret as below, AWS Secrets Manager
 # (aws_secretsmanager_secret_version), Vault (vault_kv_secret_v2) or a
@@ -86,10 +87,11 @@ import {
 
 ### Optional
 
-- `auth` (Attributes) How users authenticate to the upstream server. Leave out for none. (see [below for nested schema](#nestedatt--auth))
+- `auth` (Attributes) How users authenticate to the upstream server. Leave out for none. Required when connector is set: apiKey, or none for a connector without sign-in. (see [below for nested schema](#nestedatt--auth))
 - `auto_sync_tools` (Boolean) Keep the tool list in sync with the upstream server.
 - `base_url` (String)
-- `config` (String) Required for a custom server; leave out for a built-in connector server, which can only be imported. The MCP server definition as JSON, the same shape as an mcp.json entry (for example jsonencode({ url = "https://..." }) or jsonencode({ command = "npx", args = [...] })). Willow returns credentials in it (env values, URL query values, secret arguments) redacted, so a credential changed outside Terraform is not detected.
+- `config` (String) Required for a custom server; leave out for a built-in connector server. The MCP server definition as JSON, the same shape as an mcp.json entry (for example jsonencode({ url = "https://..." }) or jsonencode({ command = "npx", args = [...] })). Willow returns credentials in it (env values, URL query values, secret arguments) redacted, so a credential changed outside Terraform is not detected.
+- `connector` (String) The server's connector: proxy-mcp for a custom server, or a built-in connector such as kubernetes. Set it to create a built-in connector server. Changing it replaces the server.
 - `description` (String)
 - `disable_prompts` (Boolean) Hide the server's prompts.
 - `disable_resources` (Boolean) Hide the server's resources.
@@ -105,7 +107,6 @@ import {
 
 ### Read-Only
 
-- `connector` (String) The server's connector: proxy-mcp for a custom server, or a built-in connector such as kubernetes.
 - `id` (String) Server ID. Use it in willow_group.mcp_server_ids and willow_toolkit.tools.
 
 <a id="nestedatt--auth"></a>

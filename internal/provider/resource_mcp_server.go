@@ -22,9 +22,10 @@ import (
 )
 
 var (
-	_ resource.Resource                = &mcpServerResource{}
-	_ resource.ResourceWithConfigure   = &mcpServerResource{}
-	_ resource.ResourceWithImportState = &mcpServerResource{}
+	_ resource.Resource                   = &mcpServerResource{}
+	_ resource.ResourceWithConfigure      = &mcpServerResource{}
+	_ resource.ResourceWithImportState    = &mcpServerResource{}
+	_ resource.ResourceWithValidateConfig = &mcpServerResource{}
 )
 
 func NewMcpServerResource() resource.Resource { return &mcpServerResource{} }
@@ -71,7 +72,7 @@ func (r *mcpServerResource) Metadata(_ context.Context, req resource.MetadataReq
 
 func (r *mcpServerResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "An org-level MCP server: a custom (proxied) server, or an imported built-in connector server such as kubernetes. " +
+		Description: "An org-level MCP server: a custom (proxied) server, or a built-in connector server such as kubernetes. " +
 			"Published servers are unpublished before they are destroyed.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
@@ -96,22 +97,28 @@ func (r *mcpServerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 				Validators:  []validator.String{stringvalidator.OneOf("active", "draft")},
 			},
 			"connector": schema.StringAttribute{
-				Computed:      true,
-				Description:   "The server's connector: proxy-mcp for a custom server, or a built-in connector such as kubernetes.",
-				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+				Optional: true,
+				Computed: true,
+				Description: "The server's connector: proxy-mcp for a custom server, or a built-in connector such as kubernetes. " +
+					"Set it to create a built-in connector server. Changing it replaces the server.",
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseStateForUnknown(),
+					stringplanmodifier.RequiresReplaceIfConfigured(),
+				},
 			},
 			"config": schema.StringAttribute{
 				CustomType: jsontypes.NormalizedType{},
 				Optional:   true,
-				Description: "Required for a custom server; leave out for a built-in connector server, which can only be imported. " +
+				Description: "Required for a custom server; leave out for a built-in connector server. " +
 					"The MCP server definition as JSON, the same shape as an mcp.json entry " +
 					"(for example jsonencode({ url = \"https://...\" }) or jsonencode({ command = \"npx\", args = [...] })). " +
 					"Willow returns credentials in it (env values, URL query values, secret arguments) redacted, " +
 					"so a credential changed outside Terraform is not detected.",
 			},
 			"auth": schema.SingleNestedAttribute{
-				Optional:    true,
-				Description: "How users authenticate to the upstream server. Leave out for none.",
+				Optional: true,
+				Description: "How users authenticate to the upstream server. Leave out for none. " +
+					"Required when connector is set: apiKey, or none for a connector without sign-in.",
 				Attributes: map[string]schema.Attribute{
 					"type": schema.StringAttribute{
 						Required:   true,
@@ -194,8 +201,12 @@ func (r *mcpServerResource) toInput(ctx context.Context, m mcpServerModel) (clie
 	}
 	builtin := !m.Connector.IsNull() && !m.Connector.IsUnknown() &&
 		m.Connector.ValueString() != client.ProxyConnectorID
-	// Explicit empty values clear anything set outside Terraform.
-	if in.LogoURL == nil {
+	if builtin {
+		in.ConnectorID = m.Connector.ValueString()
+	}
+	// Explicit empty values clear anything set outside Terraform; a connector
+	// server keeps the logo its connector seeded.
+	if in.LogoURL == nil && !builtin {
 		empty := ""
 		in.LogoURL = &empty
 	}
@@ -272,7 +283,8 @@ func (r *mcpServerResource) apply(ctx context.Context, s *client.McpServer, m *m
 	m.Slug = types.StringValue(s.Slug)
 	m.Name = types.StringValue(s.Name)
 	m.Description = types.StringValue(s.Description)
-	if s.LogoURL != nil && *s.LogoURL != "" || !m.LogoURL.IsNull() {
+	builtin := s.ConnectorID != client.ProxyConnectorID
+	if (s.LogoURL != nil && *s.LogoURL != "" && !builtin) || !m.LogoURL.IsNull() {
 		m.LogoURL = stringOrNull(s.LogoURL)
 	}
 	m.Status = types.StringValue(s.Status)
@@ -330,7 +342,12 @@ func (r *mcpServerResource) apply(ctx context.Context, s *client.McpServer, m *m
 		diags.Append(d...)
 		m.Headers = hv
 	}
-	m.BaseURL = stringOrNull(rs.BaseURL)
+	// A connector server is seeded with an empty baseUrl.
+	if rs.BaseURL != nil && *rs.BaseURL == "" && m.BaseURL.IsNull() {
+		m.BaseURL = types.StringNull()
+	} else {
+		m.BaseURL = stringOrNull(rs.BaseURL)
+	}
 	if len(rs.Settings) == 0 && m.Settings.IsNull() {
 		// keep null
 	} else {
@@ -374,9 +391,11 @@ func (r *mcpServerResource) Create(ctx context.Context, req resource.CreateReque
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if plan.Config.IsNull() {
+	builtin := !plan.Connector.IsNull() && !plan.Connector.IsUnknown() &&
+		plan.Connector.ValueString() != client.ProxyConnectorID
+	if plan.Config.IsNull() && !builtin {
 		resp.Diagnostics.AddAttributeError(path.Root("config"), "config is required to create an MCP server",
-			"Only custom servers can be created. A built-in connector server, such as kubernetes, is added in the dashboard and then imported.")
+			"Set config for a custom server, or set connector to create a built-in connector server such as kubernetes.")
 		return
 	}
 	in, diags := r.toInput(ctx, plan)
@@ -478,4 +497,21 @@ func (r *mcpServerResource) ImportState(ctx context.Context, req resource.Import
 	}
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("slug"), server.Slug)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), server.ID)...)
+}
+
+func (r *mcpServerResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var m mcpServerModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &m)...)
+	if resp.Diagnostics.HasError() || m.Connector.IsNull() || m.Connector.IsUnknown() ||
+		m.Connector.ValueString() == client.ProxyConnectorID {
+		return
+	}
+	if !m.Config.IsNull() {
+		resp.Diagnostics.AddAttributeError(path.Root("config"), "Conflicting MCP server settings",
+			"A built-in connector server takes no config; remove config or connector.")
+	}
+	if m.Auth == nil {
+		resp.Diagnostics.AddAttributeError(path.Root("auth"), "Missing auth",
+			"A built-in connector server needs auth: apiKey with api_key, or none for a connector without sign-in.")
+	}
 }

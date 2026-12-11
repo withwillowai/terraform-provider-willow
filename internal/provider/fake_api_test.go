@@ -198,6 +198,18 @@ func (f *fakeWillow) mcpServers(w http.ResponseWriter, method, slug string, body
 			"auth_settings": body["auth_settings"], "request_settings": body["request_settings"],
 			"metadata": body["metadata"], "managed_by": body["managed_by"],
 		}
+		if c, _ := body["connector_id"].(string); c != "" && c != client.ProxyConnectorID {
+			// Like mcp-s-app: a connector server is seeded from its connector.
+			s["connector_id"] = c
+			if s["logo_url"] == nil {
+				s["logo_url"] = c + ".svg"
+			}
+			if rs, ok := s["request_settings"].(map[string]any); ok {
+				if _, set := rs["baseUrl"]; !set {
+					rs["baseUrl"] = ""
+				}
+			}
+		}
 		f.servers[slug] = s
 		writeJSON(w, 201, map[string]any{"data": map[string]any{"slug": slug}})
 	case http.MethodPatch:
