@@ -82,11 +82,14 @@ type McpServer struct {
 }
 
 type McpServerInput struct {
-	Slug            string           `json:"slug,omitempty"`
-	Name            string           `json:"name"`
-	Description     string           `json:"description"`
-	LogoURL         *string          `json:"logo_url,omitempty"`
-	Status          string           `json:"status,omitempty"`
+	Slug        string  `json:"slug,omitempty"`
+	Name        string  `json:"name"`
+	Description string  `json:"description"`
+	LogoURL     *string `json:"logo_url,omitempty"`
+	Status      string  `json:"status,omitempty"`
+	// A built-in connector such as kubernetes; left out, a custom server.
+	// Only a create sends it.
+	ConnectorID     string           `json:"connector_id,omitempty"`
 	McpProxy        string           `json:"mcp_proxy,omitempty"`
 	AuthSettings    *AuthSettings    `json:"auth_settings,omitempty"`
 	RequestSettings *RequestSettings `json:"request_settings,omitempty"`
@@ -122,6 +125,7 @@ func (c *Client) UpdateMcpServer(ctx context.Context, slug string, in McpServerI
 	managedBy := ManagedBy
 	in.ManagedBy = &managedBy
 	in.Slug = ""
+	in.ConnectorID = ""
 	// A published server keeps edits in a draft until it is published.
 	in.Publish = true
 	return c.do(ctx, http.MethodPatch, "/api/mcp-servers", url.Values{"slug": {slug}}, in, nil)

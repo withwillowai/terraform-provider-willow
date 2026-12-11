@@ -97,7 +97,7 @@ resource "willow_mcp_server" "github" {
 
 ## Manage a built-in connector server (Kubernetes, ...)
 
-Terraform can't create a built-in connector server: add it in the dashboard, then import it. Leave `config` out, copy its settings, and use `auth.type = "apiKey"` when it uses one org-shared key. `api_key` is write-only, so take it from your secret store:
+Set `connector` to create a built-in connector server, or leave it out and import one added in the dashboard (the `import` block below). Leave `config` out, set its settings, and use `auth.type = "apiKey"` when it uses one org-shared key. `api_key` is write-only, so take it from your secret store:
 
 ```hcl
 resource "willow_mcp_server" "kubernetes" {

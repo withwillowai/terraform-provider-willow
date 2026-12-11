@@ -118,3 +118,58 @@ resource "willow_mcp_server" "x" {
 		}},
 	})
 }
+
+const connectorCreateConfig = `
+resource "willow_mcp_server" "eu" {
+  slug      = "kubernetes-eu"
+  name      = "K8s EU"
+  connector = "kubernetes"
+  settings  = { clusterUrl = "https://eu.example.com", ca = "PEM" }
+  %s
+}
+`
+
+func TestAccMcpServerConnectorCreate(t *testing.T) {
+	f := newFakeWillow(t)
+	auth := `auth = { type = "apiKey", api_key = "token-1" }`
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: protoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: providerBlock(f) + fmt.Sprintf(connectorCreateConfig, auth),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("willow_mcp_server.eu", "connector", "kubernetes"),
+					resource.TestCheckNoResourceAttr("willow_mcp_server.eu", "base_url"),
+					resource.TestCheckNoResourceAttr("willow_mcp_server.eu", "logo_url"),
+					func(*terraform.State) error {
+						f.mu.Lock()
+						defer f.mu.Unlock()
+						s := f.servers["kubernetes-eu"]
+						if s["connector_id"] != "kubernetes" || s["logo_url"] != "kubernetes.svg" || s["mcp_proxy"] != nil {
+							return fmt.Errorf("stored connector_id=%v logo_url=%v mcp_proxy=%v", s["connector_id"], s["logo_url"], s["mcp_proxy"])
+						}
+						return nil
+					},
+				),
+			},
+			{Config: providerBlock(f) + fmt.Sprintf(connectorCreateConfig, auth), PlanOnly: true},
+		},
+	})
+}
+
+func TestAccMcpServerConnectorValidation(t *testing.T) {
+	f := newFakeWillow(t)
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: protoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config:      providerBlock(f) + fmt.Sprintf(connectorCreateConfig, ""),
+				ExpectError: regexpMust("Missing auth"),
+			},
+			{
+				Config:      providerBlock(f) + fmt.Sprintf(connectorCreateConfig, `config = jsonencode({ url = "https://x" })`+"\n"+`auth = { type = "none" }`),
+				ExpectError: regexpMust("Conflicting MCP server settings"),
+			},
+		},
+	})
+}
