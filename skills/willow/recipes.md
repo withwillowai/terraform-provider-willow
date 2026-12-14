@@ -293,7 +293,7 @@ resource "willow_otlp_export" "coralogix" {
 }
 ```
 
-`transports` replaces the whole list. Other transport types: loki, coralogix, artemis, crowdstrike, s3, panther, google-secops, microsoft-sentinel.
+`transports` replaces the whole list. Other transport types: loki, coralogix, artemis, crowdstrike, s3, panther, google-secops, microsoft-sentinel, qradar.
 
 ## Import what was built in the dashboard
 

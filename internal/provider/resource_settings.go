@@ -287,7 +287,7 @@ func NewLogProvidersResource() resource.Resource {
 		typeName: "log_providers",
 		schema: schema.Schema{
 			Description: "Where Willow streams audit logs (Admin Settings > Log Providers): Splunk, Loki, Coralogix, a webhook, " +
-				"CrowdStrike, Panther, Google SecOps, S3, Artemis or Microsoft Sentinel. Manages the whole list; " +
+				"CrowdStrike, Panther, Google SecOps, S3, Artemis, Microsoft Sentinel or IBM QRadar. Manages the whole list; " +
 				"destroying it removes every provider. The API token needs the admin:write scope.",
 			Attributes: map[string]schema.Attribute{
 				"transports": schema.StringAttribute{

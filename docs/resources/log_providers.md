@@ -3,12 +3,12 @@
 page_title: "willow_log_providers Resource - willow"
 subcategory: ""
 description: |-
-  Where Willow streams audit logs (Admin Settings > Log Providers): Splunk, Loki, Coralogix, a webhook, CrowdStrike, Panther, Google SecOps, S3, Artemis or Microsoft Sentinel. Manages the whole list; destroying it removes every provider. The API token needs the admin:write scope.
+  Where Willow streams audit logs (Admin Settings > Log Providers): Splunk, Loki, Coralogix, a webhook, CrowdStrike, Panther, Google SecOps, S3, Artemis, Microsoft Sentinel or IBM QRadar. Manages the whole list; destroying it removes every provider. The API token needs the admin:write scope.
 ---
 
 # willow_log_providers (Resource)
 
-Where Willow streams audit logs (Admin Settings > Log Providers): Splunk, Loki, Coralogix, a webhook, CrowdStrike, Panther, Google SecOps, S3, Artemis or Microsoft Sentinel. Manages the whole list; destroying it removes every provider. The API token needs the admin:write scope.
+Where Willow streams audit logs (Admin Settings > Log Providers): Splunk, Loki, Coralogix, a webhook, CrowdStrike, Panther, Google SecOps, S3, Artemis, Microsoft Sentinel or IBM QRadar. Manages the whole list; destroying it removes every provider. The API token needs the admin:write scope.
 
 ## Example Usage
 
