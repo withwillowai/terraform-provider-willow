@@ -29,6 +29,27 @@ resource "willow_mcp_server" "github" {
   }
 }
 
+# A server on a run gateway you host (hybrid), with OAuth handled on that
+# gateway so tokens never leave your network. The gateway is set on create:
+# changing gateway_id replaces the server.
+resource "willow_mcp_server" "snowflake" {
+  slug   = "snowflake"
+  name   = "Snowflake"
+  config = jsonencode({ url = var.snowflake_mcp_url })
+
+  auth = {
+    type      = "proxy-oauth"
+    client_id = var.snowflake_client_id
+    auth_url  = "https://acme.snowflakecomputing.com/oauth/authorize"
+    token_url = "https://acme.snowflakecomputing.com/oauth/token-request"
+    scopes    = ["session:role:ANALYST", "refresh_token"]
+    client    = jsonencode({ client_secret = var.snowflake_client_secret })
+  }
+
+  gateway_id       = willow_gateway.prod.id
+  oauth_on_gateway = true
+}
+
 # A stdio server kept in an existing mcp.json file, so the JSON stays the
 # source of truth and Terraform applies it.
 resource "willow_mcp_server" "postgres" {
@@ -96,11 +117,13 @@ import {
 - `disable_prompts` (Boolean) Hide the server's prompts.
 - `disable_resources` (Boolean) Hide the server's resources.
 - `disable_tools` (Boolean) Hide the server's tools.
+- `gateway_id` (String) ID of the run gateway the server runs on, such as willow_gateway.prod.id. Left out, the server keeps the gateway it has: the organization default for a new server. The server's secrets are encrypted for its gateway, so changing it replaces the server, and users connect again.
 - `headers` (Map of String, Sensitive) Headers sent to the upstream server. Willow returns secret values (auth, key and token headers) masked, keeping the last 4 characters of values 16 or longer, so a secret changed outside Terraform is detected only when those characters differ.
 - `local_mcp` (Boolean) Run the server on the user's machine (stdio) rather than the gateway.
 - `logo_url` (String)
 - `max_response_chars` (Number)
 - `metadata` (String) Free-form metadata as a JSON object.
+- `oauth_on_gateway` (Boolean) Handle OAuth on the run gateway: the sign-in, token renewal and token encryption run on gateway_id instead of Willow's connect service. Only for a gateway you host. Left out, the server keeps its current setting.
 - `settings` (Map of String, Sensitive) Connector settings. Secret-named values are returned masked, like secret headers.
 - `status` (String) active (published to users) or draft. Defaults to active.
 - `timeout_ms` (Number) How long a tool call may go silent, in ms (max 600000).
@@ -124,6 +147,7 @@ Optional:
 - `client` (String, Sensitive) OAuth client registration as JSON, such as jsonencode({ client_secret = var.secret }) (proxy-oauth). Write-only: Willow never returns it, so changes made outside Terraform are not detected.
 - `client_id` (String) OAuth client ID (proxy-oauth).
 - `howto_markdown` (String) Instructions shown to users (proxy-api-key).
+- `scopes` (List of String) OAuth scopes requested at sign-in (proxy-oauth). Left out, Willow requests the scopes the server advertises.
 - `token_url` (String) OAuth token URL (proxy-oauth).
 
 ## Import

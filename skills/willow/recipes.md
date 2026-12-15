@@ -95,6 +95,10 @@ resource "willow_mcp_server" "github" {
 
 `auth.type` is `none`, `proxy-passthrough`, `proxy-api-key` or `proxy-oauth`. A server with no `auth` block needs no sign-in. Leave `status` out to publish it (`active`), or set `status = "draft"` to test first.
 
+`auth.scopes` sets the OAuth scopes of a `proxy-oauth` server. Like every `auth` field, leaving it out removes the scopes on the next apply, so copy them from `terraform plan` after an import.
+
+To run the server on a gateway you host (hybrid), set `gateway_id = willow_gateway.prod.id`, and `oauth_on_gateway = true` to handle its OAuth sign-in there instead of in Willow's cloud. Set the gateway when the server is created: its secrets are encrypted for that gateway, so changing `gateway_id` replaces the server and users connect again. Left out, both keep what the server already has.
+
 ## Manage a built-in connector server (Kubernetes, ...)
 
 Set `connector` to create a built-in connector server, or leave it out and import one added in the dashboard (the `import` block below). Leave `config` out, set its settings, and use `auth.type = "apiKey"` when it uses one org-shared key. `api_key` is write-only, so take it from your secret store:

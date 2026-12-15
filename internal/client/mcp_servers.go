@@ -55,6 +55,7 @@ type AuthSettings struct {
 	AuthURL       *string         `json:"authUrl,omitempty"`
 	TokenURL      *string         `json:"tokenUrl,omitempty"`
 	HowtoMarkdown *string         `json:"howtoMarkdown,omitempty"`
+	Scopes        []string        `json:"scopes,omitempty"`
 	Client        json.RawMessage `json:"client,omitempty"`
 	// A connector's org-shared key (apiKey). Write-only: left out, Willow keeps
 	// the stored one.
@@ -79,6 +80,9 @@ type McpServer struct {
 	RequestSettings *RequestSettings `json:"request_settings"`
 	Metadata        json.RawMessage  `json:"metadata"`
 	ManagedBy       *string          `json:"managed_by"`
+	// The run gateway the server is pinned to; nil is the organization default.
+	GatewayID      *string `json:"gateway_id"`
+	OAuthOnGateway bool    `json:"oauth_on_gateway"`
 }
 
 type McpServerInput struct {
@@ -97,6 +101,9 @@ type McpServerInput struct {
 	ManagedBy       *string          `json:"managed_by"`
 	SlugConflict    string           `json:"slug_conflict,omitempty"`
 	Publish         bool             `json:"publish,omitempty"`
+	// Only a create sends it: a published server can't change gateway.
+	GatewayID      *string `json:"gateway_id,omitempty"`
+	OAuthOnGateway *bool   `json:"oauth_on_gateway,omitempty"`
 }
 
 func (c *Client) GetMcpServer(ctx context.Context, slug string) (*McpServer, error) {
@@ -126,6 +133,7 @@ func (c *Client) UpdateMcpServer(ctx context.Context, slug string, in McpServerI
 	in.ManagedBy = &managedBy
 	in.Slug = ""
 	in.ConnectorID = ""
+	in.GatewayID = nil
 	// A published server keeps edits in a draft until it is published.
 	in.Publish = true
 	return c.do(ctx, http.MethodPatch, "/api/mcp-servers", url.Values{"slug": {slug}}, in, nil)

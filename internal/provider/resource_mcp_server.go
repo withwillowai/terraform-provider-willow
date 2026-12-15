@@ -12,6 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
@@ -38,6 +39,7 @@ type mcpServerAuthModel struct {
 	AuthURL       types.String         `tfsdk:"auth_url"`
 	TokenURL      types.String         `tfsdk:"token_url"`
 	HowtoMarkdown types.String         `tfsdk:"howto_markdown"`
+	Scopes        types.List           `tfsdk:"scopes"`
 	Client        jsontypes.Normalized `tfsdk:"client"`
 	APIKey        types.String         `tfsdk:"api_key"`
 	APIKeyReset   types.String         `tfsdk:"api_key_reset_deadline"`
@@ -64,6 +66,8 @@ type mcpServerModel struct {
 	AutoSyncTools    types.Bool           `tfsdk:"auto_sync_tools"`
 	LocalMcp         types.Bool           `tfsdk:"local_mcp"`
 	Metadata         jsontypes.Normalized `tfsdk:"metadata"`
+	GatewayID        types.String         `tfsdk:"gateway_id"`
+	OAuthOnGateway   types.Bool           `tfsdk:"oauth_on_gateway"`
 }
 
 func (r *mcpServerResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -130,6 +134,11 @@ func (r *mcpServerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 					"auth_url":       schema.StringAttribute{Optional: true, Description: "OAuth authorization URL (proxy-oauth)."},
 					"token_url":      schema.StringAttribute{Optional: true, Description: "OAuth token URL (proxy-oauth)."},
 					"howto_markdown": schema.StringAttribute{Optional: true, Description: "Instructions shown to users (proxy-api-key)."},
+					"scopes": schema.ListAttribute{
+						ElementType: types.StringType,
+						Optional:    true,
+						Description: "OAuth scopes requested at sign-in (proxy-oauth). Left out, Willow requests the scopes the server advertises.",
+					},
 					"client": schema.StringAttribute{
 						CustomType: jsontypes.NormalizedType{},
 						Optional:   true,
@@ -175,6 +184,26 @@ func (r *mcpServerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 				CustomType:  jsontypes.NormalizedType{},
 				Optional:    true,
 				Description: "Free-form metadata as a JSON object.",
+			},
+			"gateway_id": schema.StringAttribute{
+				Optional: true,
+				Computed: true,
+				Description: "ID of the run gateway the server runs on, such as willow_gateway.prod.id. " +
+					"Left out, the server keeps the gateway it has: the organization default for a new server. " +
+					"The server's secrets are encrypted for its gateway, so changing it replaces the server, " +
+					"and users connect again.",
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseStateForUnknown(),
+					stringplanmodifier.RequiresReplaceIfConfigured(),
+				},
+			},
+			"oauth_on_gateway": schema.BoolAttribute{
+				Optional: true,
+				Computed: true,
+				Description: "Handle OAuth on the run gateway: the sign-in, token renewal and token encryption run on " +
+					"gateway_id instead of Willow's connect service. Only for a gateway you host. " +
+					"Left out, the server keeps its current setting.",
+				PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
 			},
 		},
 	}
@@ -263,6 +292,9 @@ func (r *mcpServerResource) toInput(ctx context.Context, m mcpServerModel) (clie
 			HowtoMarkdown: stringPtr(m.Auth.HowtoMarkdown),
 			Client:        rawJSON(m.Auth.Client),
 		}
+		if !m.Auth.Scopes.IsNull() && !m.Auth.Scopes.IsUnknown() {
+			diags.Append(m.Auth.Scopes.ElementsAs(ctx, &in.AuthSettings.Scopes, false)...)
+		}
 		if in.AuthSettings.AuthType == "apiKey" {
 			in.AuthSettings.APIKey = stringPtr(m.Auth.APIKey)
 			in.AuthSettings.APIKeyResetDeadline = stringPtr(m.Auth.APIKeyReset)
@@ -272,6 +304,14 @@ func (r *mcpServerResource) toInput(ctx context.Context, m mcpServerModel) (clie
 		}
 	} else {
 		in.AuthSettings = &client.AuthSettings{AuthType: "none"}
+	}
+	if !m.GatewayID.IsNull() && !m.GatewayID.IsUnknown() {
+		v := m.GatewayID.ValueString()
+		in.GatewayID = &v
+	}
+	if !m.OAuthOnGateway.IsNull() && !m.OAuthOnGateway.IsUnknown() {
+		v := m.OAuthOnGateway.ValueBool()
+		in.OAuthOnGateway = &v
 	}
 	return in, diags
 }
@@ -289,6 +329,8 @@ func (r *mcpServerResource) apply(ctx context.Context, s *client.McpServer, m *m
 	}
 	m.Status = types.StringValue(s.Status)
 	m.Connector = types.StringValue(s.ConnectorID)
+	m.GatewayID = stringOrNull(s.GatewayID)
+	m.OAuthOnGateway = types.BoolValue(s.OAuthOnGateway)
 	if s.McpProxy != nil {
 		if m.Config.IsNull() || m.Config.IsUnknown() {
 			m.Config = compactJSON([]byte(*s.McpProxy))
@@ -309,12 +351,22 @@ func (r *mcpServerResource) apply(ctx context.Context, s *client.McpServer, m *m
 			prevClient = m.Auth.Client
 			prevAPIKey = m.Auth.APIKey
 		}
+		scopes := types.ListNull(types.StringType)
+		if m.Auth != nil && !m.Auth.Scopes.IsNull() && len(m.Auth.Scopes.Elements()) == 0 && len(a.Scopes) == 0 {
+			// Willow stores no scopes for an empty list.
+			scopes = m.Auth.Scopes
+		} else if len(a.Scopes) > 0 {
+			sv, d := types.ListValueFrom(ctx, types.StringType, a.Scopes)
+			diags.Append(d...)
+			scopes = sv
+		}
 		m.Auth = &mcpServerAuthModel{
 			Type:          types.StringValue(a.AuthType),
 			ClientID:      stringOrNull(a.ClientID),
 			AuthURL:       stringOrNull(a.AuthURL),
 			TokenURL:      stringOrNull(a.TokenURL),
 			HowtoMarkdown: stringOrNull(a.HowtoMarkdown),
+			Scopes:        scopes,
 			Client:        prevClient,
 			APIKey:        prevAPIKey,
 			APIKeyReset:   stringOrNull(a.APIKeyResetDeadline),
@@ -502,7 +554,14 @@ func (r *mcpServerResource) ImportState(ctx context.Context, req resource.Import
 func (r *mcpServerResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var m mcpServerModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &m)...)
-	if resp.Diagnostics.HasError() || m.Connector.IsNull() || m.Connector.IsUnknown() ||
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if m.Auth != nil && !m.Auth.Scopes.IsNull() && !m.Auth.Type.IsUnknown() && m.Auth.Type.ValueString() != "proxy-oauth" {
+		resp.Diagnostics.AddAttributeError(path.Root("auth").AtName("scopes"), "Scopes need proxy-oauth",
+			"auth.scopes is only for auth type proxy-oauth.")
+	}
+	if m.Connector.IsNull() || m.Connector.IsUnknown() ||
 		m.Connector.ValueString() == client.ProxyConnectorID {
 		return
 	}
