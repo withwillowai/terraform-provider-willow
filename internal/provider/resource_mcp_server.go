@@ -27,6 +27,7 @@ var (
 	_ resource.ResourceWithConfigure      = &mcpServerResource{}
 	_ resource.ResourceWithImportState    = &mcpServerResource{}
 	_ resource.ResourceWithValidateConfig = &mcpServerResource{}
+	_ resource.ResourceWithModifyPlan     = &mcpServerResource{}
 )
 
 func NewMcpServerResource() resource.Resource { return &mcpServerResource{} }
@@ -137,7 +138,9 @@ func (r *mcpServerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 					"scopes": schema.ListAttribute{
 						ElementType: types.StringType,
 						Optional:    true,
-						Description: "OAuth scopes requested at sign-in (proxy-oauth). Left out, Willow requests the scopes the server advertises.",
+						Computed:    true,
+						Description: "OAuth scopes requested at sign-in (proxy-oauth). Left out, the server keeps the scopes it has, " +
+							"so scopes set in the dashboard stay; set [] to clear them. With no scopes, Willow requests the scopes the server advertises.",
 					},
 					"client": schema.StringAttribute{
 						CustomType: jsontypes.NormalizedType{},
@@ -190,12 +193,9 @@ func (r *mcpServerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 				Computed: true,
 				Description: "ID of the run gateway the server runs on, such as willow_gateway.prod.id. " +
 					"Left out, the server keeps the gateway it has: the organization default for a new server. " +
-					"The server's secrets are encrypted for its gateway, so changing it replaces the server, " +
-					"and users connect again.",
-				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.UseStateForUnknown(),
-					stringplanmodifier.RequiresReplaceIfConfigured(),
-				},
+					"The server's secrets are encrypted for its gateway, so moving it to another gateway replaces the server, " +
+					"and users connect again. Setting the gateway a server already runs on, such as the default, changes it in place.",
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"oauth_on_gateway": schema.BoolAttribute{
 				Optional: true,
@@ -499,6 +499,11 @@ func (r *mcpServerResource) Update(ctx context.Context, req resource.UpdateReque
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	var stateGateway types.String
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("gateway_id"), &stateGateway)...)
+	if plan.GatewayID.Equal(stateGateway) {
+		in.GatewayID = nil
+	}
 	slug := plan.Slug.ValueString()
 	if err := r.client.UpdateMcpServer(ctx, slug, in); err != nil {
 		resp.Diagnostics.AddError("Updating MCP server failed", err.Error())
@@ -549,6 +554,66 @@ func (r *mcpServerResource) ImportState(ctx context.Context, req resource.Import
 	}
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("slug"), server.Slug)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), server.ID)...)
+}
+
+func (r *mcpServerResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() {
+		return
+	}
+	resp.Diagnostics.Append(r.planScopes(ctx, req, resp)...)
+	if !req.State.Raw.IsNull() {
+		resp.Diagnostics.Append(r.planGateway(ctx, req, resp)...)
+	}
+}
+
+// planScopes keeps the stored scopes of a proxy-oauth server whose
+// configuration leaves them out.
+func (r *mcpServerResource) planScopes(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) diag.Diagnostics {
+	var diags diag.Diagnostics
+	var planType, stateType types.String
+	var configScopes types.List
+	scopesPath := path.Root("auth").AtName("scopes")
+	diags.Append(req.Plan.GetAttribute(ctx, path.Root("auth").AtName("type"), &planType)...)
+	diags.Append(req.Config.GetAttribute(ctx, scopesPath, &configScopes)...)
+	if diags.HasError() || planType.IsNull() || !configScopes.IsNull() {
+		return diags
+	}
+	scopes := types.ListNull(types.StringType)
+	if !req.State.Raw.IsNull() {
+		diags.Append(req.State.GetAttribute(ctx, path.Root("auth").AtName("type"), &stateType)...)
+		if planType.ValueString() == "proxy-oauth" && stateType.ValueString() == "proxy-oauth" {
+			diags.Append(req.State.GetAttribute(ctx, scopesPath, &scopes)...)
+		}
+	}
+	diags.Append(resp.Plan.SetAttribute(ctx, scopesPath, scopes)...)
+	return diags
+}
+
+// planGateway replaces the server when gateway_id moves it to another
+// gateway. Naming the default gateway a server already runs on pins it in
+// place, since its secrets are already encrypted for that gateway.
+func (r *mcpServerResource) planGateway(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) diag.Diagnostics {
+	var diags diag.Diagnostics
+	var configGateway, stateGateway types.String
+	diags.Append(req.Config.GetAttribute(ctx, path.Root("gateway_id"), &configGateway)...)
+	diags.Append(req.State.GetAttribute(ctx, path.Root("gateway_id"), &stateGateway)...)
+	if diags.HasError() || configGateway.IsNull() || configGateway.Equal(stateGateway) {
+		return diags
+	}
+	if stateGateway.IsNull() && !configGateway.IsUnknown() && r.client != nil {
+		gateways, err := r.client.ListGateways(ctx)
+		if err != nil {
+			diags.AddError("Reading gateways failed", err.Error())
+			return diags
+		}
+		for _, g := range gateways {
+			if g.IsDefaultRun && g.ID == configGateway.ValueString() {
+				return diags
+			}
+		}
+	}
+	resp.RequiresReplace = append(resp.RequiresReplace, path.Root("gateway_id"))
+	return diags
 }
 
 func (r *mcpServerResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {

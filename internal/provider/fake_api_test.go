@@ -223,8 +223,15 @@ func (f *fakeWillow) mcpServers(w http.ResponseWriter, method, slug string, body
 		// caller publishes them.
 		publish := body["publish"] == true
 		delete(body, "publish")
-		// Like mcp-s-app: a published server keeps its gateway.
-		if g, sent := body["gateway_id"]; sent && g != s["gateway_id"] && s["status"] == "active" {
+		// Like mcp-s-app: a published server keeps its gateway, though it may
+		// pin the default it already runs on.
+		effective := func(g any) any {
+			if g == nil || g == "" {
+				return f.defaultRun
+			}
+			return g
+		}
+		if g, sent := body["gateway_id"]; sent && effective(g) != effective(s["gateway_id"]) && s["status"] == "active" {
 			writeJSON(w, 409, map[string]string{"code": "GATEWAY_LOCKED", "message": "a published MCP server can't move to another gateway"})
 			return
 		}

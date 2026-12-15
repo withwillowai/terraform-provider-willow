@@ -3,6 +3,7 @@ package provider
 import (
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -125,12 +126,20 @@ func TestAccMcpServerScopesAndGateway(t *testing.T) {
 				PlanOnly: true,
 			},
 			{
-				// Left out, scopes are removed, as for every other auth field.
-				Config: providerBlock(f) + fmt.Sprintf(snowflakeConfig, "", ""),
+				// Left out, scopes keep what the server has, through an update of another field.
+				Config: providerBlock(f) + fmt.Sprintf(strings.Replace(snowflakeConfig, `name   = "Snowflake"`, `name   = "Snowflake 2"`, 1), "", ""),
 				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckNoResourceAttr("willow_mcp_server.snowflake", "auth.scopes"),
-					storedScopes(f),
+					resource.TestCheckResourceAttr("willow_mcp_server.snowflake", "auth.scopes.#", "2"),
+					storedScopes(f, "session:role:ANALYST", "refresh_token"),
 					storedGateway(f, "gw_prod", false),
+				),
+			},
+			{
+				// [] clears them.
+				Config: providerBlock(f) + fmt.Sprintf(snowflakeConfig, "scopes = []", ""),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("willow_mcp_server.snowflake", "auth.scopes.#", "0"),
+					storedScopes(f),
 				),
 			},
 			{
@@ -200,6 +209,78 @@ import {
 				storedScopes(f, "session:role:ANALYST"),
 			),
 		}},
+	})
+}
+
+// Scopes set in the dashboard stay when the configuration leaves them out,
+// as after upgrading from a provider that didn't read them.
+func TestAccMcpServerKeepsDashboardScopes(t *testing.T) {
+	f := newFakeWillow(t)
+	f.servers["snowflake"] = map[string]any{
+		"id": newID(), "slug": "snowflake", "name": "Snowflake", "description": "", "status": "active",
+		"connector_id": "proxy-mcp",
+		"mcp_proxy":    prettify(`{"url":"https://acme.snowflakecomputing.com/api/v2/databases/db/schemas/s/mcp-servers/m"}`),
+		"auth_settings": map[string]any{
+			"authType": "proxy-oauth", "clientId": "snowflake-client",
+			"authUrl":  "https://acme.snowflakecomputing.com/oauth/authorize",
+			"tokenUrl": "https://acme.snowflakecomputing.com/oauth/token-request",
+			"scopes":   []any{"session:role:ANALYST"},
+		},
+		"request_settings": map[string]any{"headers": []any{}, "proxySettings": map[string]any{"autoSyncTools": true}},
+		"gateway_id":       nil, "oauth_on_gateway": false,
+	}
+	config := providerBlock(f) + fmt.Sprintf(snowflakeConfig, "", "")
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: protoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: config + `
+import {
+  to = willow_mcp_server.snowflake
+  id = "snowflake"
+}
+`,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("willow_mcp_server.snowflake", "auth.scopes.0", "session:role:ANALYST"),
+					storedScopes(f, "session:role:ANALYST"),
+				),
+			},
+			{Config: config, PlanOnly: true},
+		},
+	})
+}
+
+// Naming the default gateway a server already runs on pins it in place, even
+// once published.
+func TestAccMcpServerPinsDefaultGatewayInPlace(t *testing.T) {
+	f := newFakeWillow(t)
+	addExternalGateways(f, "gw_prod")
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: protoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: providerBlock(f) + fmt.Sprintf(snowflakeConfig, "", ""),
+				Check:  storedGateway(f, nil, false),
+			},
+			{
+				Config: providerBlock(f) + fmt.Sprintf(snowflakeConfig, "", `gateway_id = "gw_home"`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("willow_mcp_server.snowflake", plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: storedGateway(f, "gw_home", false),
+			},
+			{
+				Config: providerBlock(f) + fmt.Sprintf(snowflakeConfig, "", `gateway_id = "gw_prod"`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("willow_mcp_server.snowflake", plancheck.ResourceActionDestroyBeforeCreate),
+					},
+				},
+				Check: storedGateway(f, "gw_prod", false),
+			},
+		},
 	})
 }
 

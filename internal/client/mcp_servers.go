@@ -101,7 +101,8 @@ type McpServerInput struct {
 	ManagedBy       *string          `json:"managed_by"`
 	SlugConflict    string           `json:"slug_conflict,omitempty"`
 	Publish         bool             `json:"publish,omitempty"`
-	// Only a create sends it: a published server can't change gateway.
+	// An update sends it only to pin the gateway the server already runs on:
+	// a published server can't move to another one.
 	GatewayID      *string `json:"gateway_id,omitempty"`
 	OAuthOnGateway *bool   `json:"oauth_on_gateway,omitempty"`
 }
@@ -133,7 +134,6 @@ func (c *Client) UpdateMcpServer(ctx context.Context, slug string, in McpServerI
 	in.ManagedBy = &managedBy
 	in.Slug = ""
 	in.ConnectorID = ""
-	in.GatewayID = nil
 	// A published server keeps edits in a draft until it is published.
 	in.Publish = true
 	return c.do(ctx, http.MethodPatch, "/api/mcp-servers", url.Values{"slug": {slug}}, in, nil)

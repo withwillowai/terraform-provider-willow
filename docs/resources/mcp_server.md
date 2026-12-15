@@ -117,7 +117,7 @@ import {
 - `disable_prompts` (Boolean) Hide the server's prompts.
 - `disable_resources` (Boolean) Hide the server's resources.
 - `disable_tools` (Boolean) Hide the server's tools.
-- `gateway_id` (String) ID of the run gateway the server runs on, such as willow_gateway.prod.id. Left out, the server keeps the gateway it has: the organization default for a new server. The server's secrets are encrypted for its gateway, so changing it replaces the server, and users connect again.
+- `gateway_id` (String) ID of the run gateway the server runs on, such as willow_gateway.prod.id. Left out, the server keeps the gateway it has: the organization default for a new server. The server's secrets are encrypted for its gateway, so moving it to another gateway replaces the server, and users connect again. Setting the gateway a server already runs on, such as the default, changes it in place.
 - `headers` (Map of String, Sensitive) Headers sent to the upstream server. Willow returns secret values (auth, key and token headers) masked, keeping the last 4 characters of values 16 or longer, so a secret changed outside Terraform is detected only when those characters differ.
 - `local_mcp` (Boolean) Run the server on the user's machine (stdio) rather than the gateway.
 - `logo_url` (String)
@@ -147,7 +147,7 @@ Optional:
 - `client` (String, Sensitive) OAuth client registration as JSON, such as jsonencode({ client_secret = var.secret }) (proxy-oauth). Write-only: Willow never returns it, so changes made outside Terraform are not detected.
 - `client_id` (String) OAuth client ID (proxy-oauth).
 - `howto_markdown` (String) Instructions shown to users (proxy-api-key).
-- `scopes` (List of String) OAuth scopes requested at sign-in (proxy-oauth). Left out, Willow requests the scopes the server advertises.
+- `scopes` (List of String) OAuth scopes requested at sign-in (proxy-oauth). Left out, the server keeps the scopes it has, so scopes set in the dashboard stay; set [] to clear them. With no scopes, Willow requests the scopes the server advertises.
 - `token_url` (String) OAuth token URL (proxy-oauth).
 
 ## Import
