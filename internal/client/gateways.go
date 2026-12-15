@@ -38,14 +38,22 @@ func gatewayPath(id string) string {
 	return "/api/admin/gateway/" + url.PathEscape(id)
 }
 
-func (c *Client) GetGateway(ctx context.Context, id string) (*Gateway, error) {
+func (c *Client) ListGateways(ctx context.Context) ([]Gateway, error) {
 	var out struct {
 		Data []Gateway `json:"data"`
 	}
 	if err := c.do(ctx, http.MethodGet, "/api/admin/gateway", nil, nil, &out); err != nil {
 		return nil, err
 	}
-	for _, g := range out.Data {
+	return out.Data, nil
+}
+
+func (c *Client) GetGateway(ctx context.Context, id string) (*Gateway, error) {
+	gateways, err := c.ListGateways(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, g := range gateways {
 		if g.ID == id {
 			return &g, nil
 		}

@@ -174,7 +174,7 @@ func (f *fakeWillow) mcpServers(w http.ResponseWriter, method, slug string, body
 		}
 		if a, ok := s["auth_settings"].(map[string]any); ok {
 			safe := map[string]any{}
-			for _, k := range []string{"authType", "clientId", "authUrl", "tokenUrl", "howtoMarkdown", "apiKeyResetDeadline"} {
+			for _, k := range []string{"authType", "clientId", "authUrl", "tokenUrl", "howtoMarkdown", "scopes", "apiKeyResetDeadline"} {
 				if v, ok := a[k]; ok {
 					safe[k] = v
 				}
@@ -197,6 +197,7 @@ func (f *fakeWillow) mcpServers(w http.ResponseWriter, method, slug string, body
 			"logo_url": body["logo_url"], "status": status, "mcp_proxy": prettify(body["mcp_proxy"]), "connector_id": client.ProxyConnectorID,
 			"auth_settings": body["auth_settings"], "request_settings": body["request_settings"],
 			"metadata": body["metadata"], "managed_by": body["managed_by"],
+			"gateway_id": body["gateway_id"], "oauth_on_gateway": body["oauth_on_gateway"] == true,
 		}
 		if c, _ := body["connector_id"].(string); c != "" && c != client.ProxyConnectorID {
 			// Like mcp-s-app: a connector server is seeded from its connector.
@@ -222,8 +223,20 @@ func (f *fakeWillow) mcpServers(w http.ResponseWriter, method, slug string, body
 		// caller publishes them.
 		publish := body["publish"] == true
 		delete(body, "publish")
+		// Like mcp-s-app: a published server keeps its gateway, though it may
+		// pin the default it already runs on.
+		effective := func(g any) any {
+			if g == nil || g == "" {
+				return f.defaultRun
+			}
+			return g
+		}
+		if g, sent := body["gateway_id"]; sent && effective(g) != effective(s["gateway_id"]) && s["status"] == "active" {
+			writeJSON(w, 409, map[string]string{"code": "GATEWAY_LOCKED", "message": "a published MCP server can't move to another gateway"})
+			return
+		}
 		for k, v := range body {
-			live := k == "status" || k == "managed_by" || k == "auth_settings"
+			live := k == "status" || k == "managed_by" || k == "auth_settings" || k == "gateway_id" || k == "oauth_on_gateway"
 			if s["status"] == "active" && !publish && !live {
 				continue
 			}

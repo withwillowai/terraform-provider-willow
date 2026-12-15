@@ -14,6 +14,27 @@ resource "willow_mcp_server" "github" {
   }
 }
 
+# A server on a run gateway you host (hybrid), with OAuth handled on that
+# gateway so tokens never leave your network. The gateway is set on create:
+# changing gateway_id replaces the server.
+resource "willow_mcp_server" "snowflake" {
+  slug   = "snowflake"
+  name   = "Snowflake"
+  config = jsonencode({ url = var.snowflake_mcp_url })
+
+  auth = {
+    type      = "proxy-oauth"
+    client_id = var.snowflake_client_id
+    auth_url  = "https://acme.snowflakecomputing.com/oauth/authorize"
+    token_url = "https://acme.snowflakecomputing.com/oauth/token-request"
+    scopes    = ["session:role:ANALYST", "refresh_token"]
+    client    = jsonencode({ client_secret = var.snowflake_client_secret })
+  }
+
+  gateway_id       = willow_gateway.prod.id
+  oauth_on_gateway = true
+}
+
 # A stdio server kept in an existing mcp.json file, so the JSON stays the
 # source of truth and Terraform applies it.
 resource "willow_mcp_server" "postgres" {
