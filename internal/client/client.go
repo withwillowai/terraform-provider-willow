@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -24,6 +25,8 @@ type Client struct {
 	token     string
 	http      *http.Client
 	userAgent string
+	// The status of each MCP server deleted by this provider process, by slug.
+	deletedMcpServerStatus sync.Map
 }
 
 func New(host, token, userAgent string) (*Client, error) {

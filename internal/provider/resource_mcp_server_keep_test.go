@@ -98,6 +98,91 @@ func TestAccMcpServerCreatesDraft(t *testing.T) {
 	})
 }
 
+// A published server replaced under its slug comes back published, though the
+// configuration leaves status out.
+func TestAccMcpServerReplacementKeepsStatus(t *testing.T) {
+	f := newFakeWillow(t)
+	addExternalGateways(f, "gw_prod")
+	stored := func(status string, gatewayID any) resource.TestCheckFunc {
+		return storedServer(f, "docs", func(s map[string]any) error {
+			if s["status"] != status || s["gateway_id"] != gatewayID {
+				return fmt.Errorf("stored status=%v gateway_id=%v, want %v %v", s["status"], s["gateway_id"], status, gatewayID)
+			}
+			return nil
+		})
+	}
+	var firstID string
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: protoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: minimalServer(f, "Docs", `status = "active"`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					stored("active", nil),
+					func(s *terraform.State) error {
+						firstID = s.RootModule().Resources["willow_mcp_server.docs"].Primary.ID
+						return nil
+					},
+				),
+			},
+			{
+				Config: minimalServer(f, "Docs", ""),
+				Taint:  []string{"willow_mcp_server.docs"},
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("willow_mcp_server.docs", plancheck.ResourceActionDestroyBeforeCreate),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("willow_mcp_server.docs", "status", "active"),
+					stored("active", nil),
+					func(s *terraform.State) error {
+						if s.RootModule().Resources["willow_mcp_server.docs"].Primary.ID == firstID {
+							return fmt.Errorf("server was not replaced")
+						}
+						return nil
+					},
+				),
+			},
+			{
+				Config: minimalServer(f, "Docs", `gateway_id = "gw_prod"`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("willow_mcp_server.docs", plancheck.ResourceActionDestroyBeforeCreate),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("willow_mcp_server.docs", "status", "active"),
+					stored("active", "gw_prod"),
+				),
+			},
+			{Config: minimalServer(f, "Docs", `gateway_id = "gw_prod"`), PlanOnly: true},
+		},
+	})
+}
+
+// A new slug can't find the server it replaces, so the replacement is a draft
+// unless the configuration says active.
+func TestAccMcpServerSlugChangeCreatesDraft(t *testing.T) {
+	f := newFakeWillow(t)
+	renamed := strings.Replace(minimalServerConfig, `slug   = "docs"`, `slug   = "docs-v2"`, 1)
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: protoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: minimalServer(f, "Docs", `status = "active"`)},
+			{
+				Config: providerBlock(f) + fmt.Sprintf(renamed, "Docs", ""),
+				Check: storedServer(f, "docs-v2", func(s map[string]any) error {
+					if s["status"] != "draft" {
+						return fmt.Errorf("stored status = %v", s["status"])
+					}
+					return nil
+				}),
+			},
+		},
+	})
+}
+
 // Willow trims names and descriptions; a heredoc ends in a newline.
 func TestAccMcpServerTrimmedStrings(t *testing.T) {
 	f := newFakeWillow(t)

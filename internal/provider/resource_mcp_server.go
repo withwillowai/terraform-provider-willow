@@ -145,7 +145,8 @@ func (r *mcpServerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 			"logo_url":    keptString("Logo URL; set \"\" to clear it."),
 			"status": schema.StringAttribute{
 				Optional: true, Computed: true,
-				Description: "active (published to users) or draft. A new server is created as a draft unless this says active." +
+				Description: "active (published to users) or draft. A new server is created as a draft unless this says active; " +
+					"a server replaced under the same slug, such as on a gateway move, keeps its status, while a new slug creates a draft." +
 					keptWhenLeftOut,
 				Validators: []validator.String{stringvalidator.OneOf("active", "draft")},
 				PlanModifiers: []planmodifier.String{
@@ -654,7 +655,7 @@ func (r *mcpServerResource) Delete(ctx context.Context, req resource.DeleteReque
 			return
 		}
 	}
-	if err := r.client.DeleteMcpServer(ctx, slug); err != nil && !client.IsNotFound(err) {
+	if err := r.client.DeleteMcpServer(ctx, slug, server.Status); err != nil && !client.IsNotFound(err) {
 		resp.Diagnostics.AddError("Deleting MCP server failed", err.Error())
 	}
 }
@@ -676,7 +677,9 @@ func (r *mcpServerResource) ModifyPlan(ctx context.Context, req resource.ModifyP
 	}
 	if req.State.Raw.IsNull() {
 		resp.Diagnostics.Append(r.planCreate(ctx, req)...)
+		resp.Diagnostics.Append(r.planReplacedStatus(ctx, req, resp)...)
 	} else {
+		resp.Diagnostics.Append(r.planSlugChangeStatus(ctx, req)...)
 		resp.Diagnostics.Append(r.planGateway(ctx, req, resp)...)
 		for _, name := range []string{"name", "description", "logo_url"} {
 			resp.Diagnostics.Append(planTrimmed(ctx, req, resp, path.Root(name))...)
@@ -721,6 +724,56 @@ func (r *mcpServerResource) planCreate(ctx context.Context, req resource.ModifyP
 		diags.AddAttributeError(path.Root("auth"), "Missing auth",
 			"A built-in connector server needs auth: apiKey with api_key, or none for a connector without sign-in.")
 	}
+	return diags
+}
+
+// planReplacedStatus keeps the status of the server a create replaces under the
+// same slug (taint, gateway or connector change), so a published one stays
+// published instead of coming back as a draft. Terraform plans the create half
+// of a replacement without the prior state, so the server is looked up by
+// slug, and planned again during apply after the old server is deleted, so
+// the status Delete removed is remembered.
+func (r *mcpServerResource) planReplacedStatus(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) diag.Diagnostics {
+	var diags diag.Diagnostics
+	var status, slug types.String
+	diags.Append(req.Config.GetAttribute(ctx, path.Root("status"), &status)...)
+	diags.Append(req.Config.GetAttribute(ctx, path.Root("slug"), &slug)...)
+	if diags.HasError() || !status.IsNull() || !isKnown(slug) || r.client == nil {
+		return diags
+	}
+	replaced, found := r.client.DeletedMcpServerStatus(slug.ValueString())
+	if !found {
+		server, err := r.client.GetMcpServer(ctx, slug.ValueString())
+		if client.IsNotFound(err) {
+			return diags
+		}
+		if err != nil {
+			diags.AddError("Reading MCP server failed", err.Error())
+			return diags
+		}
+		replaced = server.Status
+	}
+	diags.Append(resp.Plan.SetAttribute(ctx, path.Root("status"), types.StringValue(replaced))...)
+	return diags
+}
+
+// planSlugChangeStatus warns that a new slug creates a draft when the config
+// leaves status out: the replacement can't find the published server it
+// replaces under the new slug.
+func (r *mcpServerResource) planSlugChangeStatus(ctx context.Context, req resource.ModifyPlanRequest) diag.Diagnostics {
+	var diags diag.Diagnostics
+	var configSlug, stateSlug, configStatus, stateStatus types.String
+	diags.Append(req.Config.GetAttribute(ctx, path.Root("slug"), &configSlug)...)
+	diags.Append(req.State.GetAttribute(ctx, path.Root("slug"), &stateSlug)...)
+	diags.Append(req.Config.GetAttribute(ctx, path.Root("status"), &configStatus)...)
+	diags.Append(req.State.GetAttribute(ctx, path.Root("status"), &stateStatus)...)
+	if diags.HasError() || !isKnown(configSlug) || configSlug.Equal(stateSlug) ||
+		!configStatus.IsNull() || stateStatus.ValueString() != "active" {
+		return diags
+	}
+	diags.AddAttributeWarning(path.Root("status"), "The replacement MCP server is created as a draft",
+		fmt.Sprintf("Changing slug from %q to %q replaces the published server with a new one, created as a draft "+
+			"that users can't reach. Set status = \"active\" to publish it.", stateSlug.ValueString(), configSlug.ValueString()))
 	return diags
 }
 

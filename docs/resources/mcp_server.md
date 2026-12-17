@@ -127,7 +127,7 @@ import {
 - `metadata` (String) Free-form metadata as a JSON object; set jsonencode({}) to clear it. Left out, the server keeps its current value, including one set in the dashboard.
 - `oauth_on_gateway` (Boolean) Handle OAuth on the run gateway: the sign-in, token renewal and token encryption run on gateway_id instead of Willow's connect service. Only for a gateway you host. Left out, the server keeps its current setting.
 - `settings` (Map of String, Sensitive) Connector settings. Secret-named values may be returned masked, like secret headers. Left out, the server keeps its current value, including one set in the dashboard.
-- `status` (String) active (published to users) or draft. A new server is created as a draft unless this says active. Left out, the server keeps its current value, including one set in the dashboard.
+- `status` (String) active (published to users) or draft. A new server is created as a draft unless this says active; a server replaced under the same slug, such as on a gateway move, keeps its status, while a new slug creates a draft. Left out, the server keeps its current value, including one set in the dashboard.
 - `timeout_ms` (Number) How long a tool call may go silent, in ms (max 600000). Left out, the server keeps its current value, including one set in the dashboard.
 
 ### Read-Only

@@ -156,6 +156,22 @@ func (c *Client) SetMcpServerStatus(ctx context.Context, slug, status string) er
 		map[string]string{"status": status}, nil)
 }
 
-func (c *Client) DeleteMcpServer(ctx context.Context, slug string) error {
-	return c.do(ctx, http.MethodDelete, "/api/mcp-servers", url.Values{"slug": {slug}}, nil, nil)
+// DeleteMcpServer deletes the server, remembering status as the status it had
+// for DeletedMcpServerStatus.
+func (c *Client) DeleteMcpServer(ctx context.Context, slug, status string) error {
+	if err := c.do(ctx, http.MethodDelete, "/api/mcp-servers", url.Values{"slug": {slug}}, nil, nil); err != nil {
+		return err
+	}
+	c.deletedMcpServerStatus.Store(slug, status)
+	return nil
+}
+
+// DeletedMcpServerStatus returns the status of the server this client deleted
+// under slug, if it did.
+func (c *Client) DeletedMcpServerStatus(slug string) (string, bool) {
+	v, ok := c.deletedMcpServerStatus.Load(slug)
+	if !ok {
+		return "", false
+	}
+	return v.(string), true
 }
