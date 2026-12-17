@@ -13,7 +13,9 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 
 	"github.com/withwillowai/terraform-provider-willow/internal/client"
 )
@@ -160,6 +162,98 @@ func keepHintedSecret(configured map[string]string, key, remote string) string {
 		return v
 	}
 	return remote
+}
+
+// keepTrimmed returns current when remote is current with surrounding
+// whitespace trimmed, as Willow stores names and descriptions, and remote
+// otherwise.
+func keepTrimmed(current types.String, remote *string) types.String {
+	if remote == nil {
+		if isKnown(current) && strings.TrimSpace(current.ValueString()) == "" {
+			return current
+		}
+		return types.StringNull()
+	}
+	if isKnown(current) && strings.TrimSpace(current.ValueString()) == strings.TrimSpace(*remote) {
+		return current
+	}
+	return types.StringValue(*remote)
+}
+
+// keepMaskedMap returns the remote map, with each value Willow masked taken
+// from current when current has that key. An empty or missing remote map
+// keeps an empty current one.
+func keepMaskedMap(ctx context.Context, current types.Map, remote map[string]string, diags *diag.Diagnostics) types.Map {
+	known := map[string]string{}
+	if isKnown(current) {
+		diags.Append(current.ElementsAs(ctx, &known, false)...)
+	}
+	if len(remote) == 0 {
+		if isKnown(current) && len(known) == 0 {
+			return current
+		}
+		if !isKnown(current) {
+			return types.MapNull(types.StringType)
+		}
+	}
+	out := make(map[string]string, len(remote))
+	for k, v := range remote {
+		out[k] = v
+		kv, ok := known[k]
+		if !ok {
+			continue
+		}
+		if v == client.MaskedHeaderValue || (client.IsSecretHint(v) && client.SecretHint(kv) == v) {
+			out[k] = kv
+		}
+	}
+	m, d := types.MapValueFrom(ctx, types.StringType, out)
+	diags.Append(d...)
+	return m
+}
+
+func isEmptyJSONObject(s string) bool {
+	var v map[string]any
+	return json.Unmarshal([]byte(s), &v) == nil && v != nil && len(v) == 0
+}
+
+func int64OrNull(v *int64) types.Int64 {
+	if v == nil {
+		return types.Int64Null()
+	}
+	return types.Int64Value(*v)
+}
+
+func boolOr(v *bool, fallback bool) bool {
+	if v == nil {
+		return fallback
+	}
+	return *v
+}
+
+// objectAsOptions reads a nested object whose attributes may be unknown in a
+// plan.
+var objectAsOptions = basetypes.ObjectAsOptions{UnhandledNullAsEmpty: true, UnhandledUnknownAsEmpty: true}
+
+// defaultOnCreate plans value for an attribute a new resource's configuration
+// leaves out. An existing resource keeps its state, through
+// UseStateForUnknown.
+func defaultOnCreate(value string) planmodifier.String { return defaultOnCreateModifier{value} }
+
+type defaultOnCreateModifier struct{ value string }
+
+func (m defaultOnCreateModifier) Description(context.Context) string {
+	return fmt.Sprintf("Defaults to %q on create.", m.value)
+}
+
+func (m defaultOnCreateModifier) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
+
+func (m defaultOnCreateModifier) PlanModifyString(_ context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	if req.State.Raw.IsNull() && req.ConfigValue.IsNull() {
+		resp.PlanValue = types.StringValue(m.value)
+	}
 }
 
 func equalFoldValue(v types.String, s string) bool {

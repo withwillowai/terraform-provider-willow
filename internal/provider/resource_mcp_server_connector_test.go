@@ -140,7 +140,7 @@ func TestAccMcpServerConnectorCreate(t *testing.T) {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("willow_mcp_server.eu", "connector", "kubernetes"),
 					resource.TestCheckNoResourceAttr("willow_mcp_server.eu", "base_url"),
-					resource.TestCheckNoResourceAttr("willow_mcp_server.eu", "logo_url"),
+					resource.TestCheckResourceAttr("willow_mcp_server.eu", "logo_url", "kubernetes.svg"),
 					func(*terraform.State) error {
 						f.mu.Lock()
 						defer f.mu.Unlock()

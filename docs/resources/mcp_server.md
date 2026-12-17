@@ -3,21 +3,23 @@
 page_title: "willow_mcp_server Resource - willow"
 subcategory: ""
 description: |-
-  An org-level MCP server: a custom (proxied) server, or a built-in connector server such as kubernetes. Published servers are unpublished before they are destroyed.
+  An org-level MCP server: a custom (proxied) server, or a built-in connector server such as kubernetes. An attribute left out is not managed: the server keeps its current value, so settings made in the dashboard stay. Published servers are unpublished before they are destroyed.
 ---
 
 # willow_mcp_server (Resource)
 
-An org-level MCP server: a custom (proxied) server, or a built-in connector server such as kubernetes. Published servers are unpublished before they are destroyed.
+An org-level MCP server: a custom (proxied) server, or a built-in connector server such as kubernetes. An attribute left out is not managed: the server keeps its current value, so settings made in the dashboard stay. Published servers are unpublished before they are destroyed.
 
 ## Example Usage
 
 ```terraform
-# A remote MCP server users sign in to with OAuth.
+# A remote MCP server users sign in to with OAuth. A new server is a draft
+# unless status says active.
 resource "willow_mcp_server" "github" {
   slug        = "github"
   name        = "GitHub"
   description = "Issues, pull requests and code search"
+  status      = "active"
   config      = jsonencode({ url = "https://api.githubcopilot.com/mcp/" })
 
   auth = {
@@ -103,30 +105,30 @@ import {
 
 ### Required
 
-- `name` (String) Display name.
+- `name` (String) Display name. Willow trims surrounding whitespace.
 - `slug` (String) Unique slug: lowercase letters, digits and hyphens. Changing it replaces the server.
 
 ### Optional
 
-- `auth` (Attributes) How users authenticate to the upstream server. Leave out for none. Required when connector is set: apiKey, or none for a connector without sign-in. (see [below for nested schema](#nestedatt--auth))
-- `auto_sync_tools` (Boolean) Keep the tool list in sync with the upstream server.
-- `base_url` (String)
-- `config` (String) Required for a custom server; leave out for a built-in connector server. The MCP server definition as JSON, the same shape as an mcp.json entry (for example jsonencode({ url = "https://..." }) or jsonencode({ command = "npx", args = [...] })). Willow returns credentials in it (env values, URL query values, secret arguments) redacted, so a credential changed outside Terraform is not detected.
+- `auth` (Attributes) How users authenticate to the upstream server. Left out, the server keeps the sign-in it has, with its secrets; set type = "none" to remove it. Required to create a built-in connector server: apiKey, or none for a connector without sign-in. Changing the type drops the old type's settings and secrets, and users sign in again. (see [below for nested schema](#nestedatt--auth))
+- `auto_sync_tools` (Boolean) Keep the tool list in sync with the upstream server (custom server). Left out, the server keeps its current value, including one set in the dashboard.
+- `base_url` (String) Base URL of a built-in connector server's upstream API. Left out, the server keeps its current value, including one set in the dashboard.
+- `config` (String) Required to create a custom server; leave out for a built-in connector server. The MCP server definition as JSON, the same shape as an mcp.json entry (for example jsonencode({ url = "https://..." }) or jsonencode({ command = "npx", args = [...] })). Willow returns credentials in it (env values, URL query values, secret arguments) redacted, so a credential changed outside Terraform is not detected.
 - `connector` (String) The server's connector: proxy-mcp for a custom server, or a built-in connector such as kubernetes. Set it to create a built-in connector server. Changing it replaces the server.
-- `description` (String)
-- `disable_prompts` (Boolean) Hide the server's prompts.
-- `disable_resources` (Boolean) Hide the server's resources.
-- `disable_tools` (Boolean) Hide the server's tools.
+- `description` (String) Description; set "" to clear it. Willow trims surrounding whitespace. Left out, the server keeps its current value, including one set in the dashboard.
+- `disable_prompts` (Boolean) Hide the server's prompts (custom server). Left out, the server keeps its current value, including one set in the dashboard.
+- `disable_resources` (Boolean) Hide the server's resources (custom server). Left out, the server keeps its current value, including one set in the dashboard.
+- `disable_tools` (Boolean) Hide the server's tools (custom server). Left out, the server keeps its current value, including one set in the dashboard.
 - `gateway_id` (String) ID of the run gateway the server runs on, such as willow_gateway.prod.id. Left out, the server keeps the gateway it has: the organization default for a new server. The server's secrets are encrypted for its gateway, so moving it to another gateway replaces the server, and users connect again. Setting the gateway a server already runs on, such as the default, changes it in place.
-- `headers` (Map of String, Sensitive) Headers sent to the upstream server. Willow returns secret values (auth, key and token headers) masked, keeping the last 4 characters of values 16 or longer, so a secret changed outside Terraform is detected only when those characters differ.
-- `local_mcp` (Boolean) Run the server on the user's machine (stdio) rather than the gateway.
-- `logo_url` (String)
-- `max_response_chars` (Number)
-- `metadata` (String) Free-form metadata as a JSON object.
+- `headers` (Map of String, Sensitive) Headers sent to the upstream server; set {} to remove them all. Willow never returns header values, so a value changed outside Terraform is not detected, and a header added in the dashboard shows as ********. After an import, the first apply writes the configured values once. Left out, the server keeps its current value, including one set in the dashboard.
+- `local_mcp` (Boolean) Run the server on the user's machine (stdio) rather than the gateway (custom server). Left out, the server keeps its current value, including one set in the dashboard.
+- `logo_url` (String) Logo URL; set "" to clear it. Left out, the server keeps its current value, including one set in the dashboard.
+- `max_response_chars` (Number) Longest tool response passed on, in characters. Left out, the server keeps its current value, including one set in the dashboard.
+- `metadata` (String) Free-form metadata as a JSON object; set jsonencode({}) to clear it. Left out, the server keeps its current value, including one set in the dashboard.
 - `oauth_on_gateway` (Boolean) Handle OAuth on the run gateway: the sign-in, token renewal and token encryption run on gateway_id instead of Willow's connect service. Only for a gateway you host. Left out, the server keeps its current setting.
-- `settings` (Map of String, Sensitive) Connector settings. Secret-named values are returned masked, like secret headers.
-- `status` (String) active (published to users) or draft. Defaults to active.
-- `timeout_ms` (Number) How long a tool call may go silent, in ms (max 600000).
+- `settings` (Map of String, Sensitive) Connector settings. Secret-named values may be returned masked, like secret headers. Left out, the server keeps its current value, including one set in the dashboard.
+- `status` (String) active (published to users) or draft. A new server is created as a draft unless this says active; a server replaced under the same slug, such as on a gateway move, keeps its status, while a new slug creates a draft. Left out, the server keeps its current value, including one set in the dashboard.
+- `timeout_ms` (Number) How long a tool call may go silent, in ms (max 600000). Left out, the server keeps its current value, including one set in the dashboard.
 
 ### Read-Only
 
@@ -142,13 +144,13 @@ Required:
 Optional:
 
 - `api_key` (String, Sensitive) The org-shared key (apiKey), such as a Kubernetes service-account token. Write-only: Willow never returns it, so a key changed in the dashboard is not detected. Left out, Willow keeps the stored key.
-- `api_key_reset_deadline` (String) Date (ISO 8601) by which the key must be replaced; admins are alerted as it nears (apiKey).
-- `auth_url` (String) OAuth authorization URL (proxy-oauth).
-- `client` (String, Sensitive) OAuth client registration as JSON, such as jsonencode({ client_secret = var.secret }) (proxy-oauth). Write-only: Willow never returns it, so changes made outside Terraform are not detected.
-- `client_id` (String) OAuth client ID (proxy-oauth).
-- `howto_markdown` (String) Instructions shown to users (proxy-api-key).
-- `scopes` (List of String) OAuth scopes requested at sign-in (proxy-oauth). Left out, the server keeps the scopes it has, so scopes set in the dashboard stay; set [] to clear them. With no scopes, Willow requests the scopes the server advertises.
-- `token_url` (String) OAuth token URL (proxy-oauth).
+- `api_key_reset_deadline` (String) Date (ISO 8601) by which the key must be replaced; admins are alerted as it nears (apiKey). Left out, the server keeps its current value, including one set in the dashboard.
+- `auth_url` (String) OAuth authorization URL (proxy-oauth). Left out, the server keeps its current value, including one set in the dashboard.
+- `client` (String, Sensitive) OAuth client registration as JSON, such as jsonencode({ client_secret = var.secret }) (proxy-oauth). Write-only: Willow never returns it, so changes made outside Terraform are not detected. Left out, Willow keeps the stored client and secret.
+- `client_id` (String) OAuth client ID (proxy-oauth). Left out, the server keeps its current value, including one set in the dashboard.
+- `howto_markdown` (String) Instructions shown to users (proxy-api-key). Left out, the server keeps its current value, including one set in the dashboard.
+- `scopes` (List of String) OAuth scopes requested at sign-in (proxy-oauth); set [] to clear them. With no scopes, Willow requests the scopes the server advertises. Left out, the server keeps its current value, including one set in the dashboard.
+- `token_url` (String) OAuth token URL (proxy-oauth). Left out, the server keeps its current value, including one set in the dashboard.
 
 ## Import
 

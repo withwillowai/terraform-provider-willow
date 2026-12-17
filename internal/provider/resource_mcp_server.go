@@ -4,17 +4,21 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-jsontypes/jsontypes"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/mapplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/objectplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -46,6 +50,21 @@ type mcpServerAuthModel struct {
 	APIKeyReset   types.String         `tfsdk:"api_key_reset_deadline"`
 }
 
+var mcpServerAuthTypes = map[string]attr.Type{
+	"type":                   types.StringType,
+	"client_id":              types.StringType,
+	"auth_url":               types.StringType,
+	"token_url":              types.StringType,
+	"howto_markdown":         types.StringType,
+	"scopes":                 types.ListType{ElemType: types.StringType},
+	"client":                 jsontypes.NormalizedType{},
+	"api_key":                types.StringType,
+	"api_key_reset_deadline": types.StringType,
+}
+
+// The auth attributes Willow returns, which a configuration may leave out.
+var mcpServerAuthComputed = []string{"client_id", "auth_url", "token_url", "howto_markdown", "scopes", "api_key_reset_deadline"}
+
 type mcpServerModel struct {
 	ID               types.String         `tfsdk:"id"`
 	Slug             types.String         `tfsdk:"slug"`
@@ -55,7 +74,7 @@ type mcpServerModel struct {
 	Status           types.String         `tfsdk:"status"`
 	Connector        types.String         `tfsdk:"connector"`
 	Config           jsontypes.Normalized `tfsdk:"config"`
-	Auth             *mcpServerAuthModel  `tfsdk:"auth"`
+	Auth             types.Object         `tfsdk:"auth"`
 	Headers          types.Map            `tfsdk:"headers"`
 	BaseURL          types.String         `tfsdk:"base_url"`
 	Settings         types.Map            `tfsdk:"settings"`
@@ -75,9 +94,36 @@ func (r *mcpServerResource) Metadata(_ context.Context, req resource.MetadataReq
 	resp.TypeName = req.ProviderTypeName + "_mcp_server"
 }
 
+const keptWhenLeftOut = " Left out, the server keeps its current value, including one set in the dashboard."
+
+func keptString(description string) schema.StringAttribute {
+	return schema.StringAttribute{
+		Optional: true, Computed: true,
+		Description:   description + keptWhenLeftOut,
+		PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+	}
+}
+
+func keptBool(description string) schema.BoolAttribute {
+	return schema.BoolAttribute{
+		Optional: true, Computed: true,
+		Description:   description + keptWhenLeftOut,
+		PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
+	}
+}
+
+func keptInt64(description string) schema.Int64Attribute {
+	return schema.Int64Attribute{
+		Optional: true, Computed: true,
+		Description:   description + keptWhenLeftOut,
+		PlanModifiers: []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
+	}
+}
+
 func (r *mcpServerResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "An org-level MCP server: a custom (proxied) server, or a built-in connector server such as kubernetes. " +
+			"An attribute left out is not managed: the server keeps its current value, so settings made in the dashboard stay. " +
 			"Published servers are unpublished before they are destroyed.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
@@ -91,15 +137,22 @@ func (r *mcpServerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 				Validators:    []validator.String{slugValidator()},
 			},
-			"name": schema.StringAttribute{Required: true, Description: "Display name."},
-			"description": schema.StringAttribute{
-				Optional: true, Computed: true, Default: stringdefault.StaticString(""),
+			"name": schema.StringAttribute{
+				Required:    true,
+				Description: "Display name. Willow trims surrounding whitespace.",
 			},
-			"logo_url": schema.StringAttribute{Optional: true},
+			"description": keptString("Description; set \"\" to clear it. Willow trims surrounding whitespace."),
+			"logo_url":    keptString("Logo URL; set \"\" to clear it."),
 			"status": schema.StringAttribute{
-				Optional: true, Computed: true, Default: stringdefault.StaticString("active"),
-				Description: "active (published to users) or draft. Defaults to active.",
-				Validators:  []validator.String{stringvalidator.OneOf("active", "draft")},
+				Optional: true, Computed: true,
+				Description: "active (published to users) or draft. A new server is created as a draft unless this says active; " +
+					"a server replaced under the same slug, such as on a gateway move, keeps its status, while a new slug creates a draft." +
+					keptWhenLeftOut,
+				Validators: []validator.String{stringvalidator.OneOf("active", "draft")},
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseStateForUnknown(),
+					defaultOnCreate("draft"),
+				},
 			},
 			"connector": schema.StringAttribute{
 				Optional: true,
@@ -114,16 +167,22 @@ func (r *mcpServerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 			"config": schema.StringAttribute{
 				CustomType: jsontypes.NormalizedType{},
 				Optional:   true,
-				Description: "Required for a custom server; leave out for a built-in connector server. " +
+				Computed:   true,
+				Description: "Required to create a custom server; leave out for a built-in connector server. " +
 					"The MCP server definition as JSON, the same shape as an mcp.json entry " +
 					"(for example jsonencode({ url = \"https://...\" }) or jsonencode({ command = \"npx\", args = [...] })). " +
 					"Willow returns credentials in it (env values, URL query values, secret arguments) redacted, " +
 					"so a credential changed outside Terraform is not detected.",
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"auth": schema.SingleNestedAttribute{
 				Optional: true,
-				Description: "How users authenticate to the upstream server. Leave out for none. " +
-					"Required when connector is set: apiKey, or none for a connector without sign-in.",
+				Computed: true,
+				Description: "How users authenticate to the upstream server. Left out, the server keeps the sign-in it has, " +
+					"with its secrets; set type = \"none\" to remove it. Required to create a built-in connector server: " +
+					"apiKey, or none for a connector without sign-in. Changing the type drops the old type's settings and secrets, " +
+					"and users sign in again.",
+				PlanModifiers: []planmodifier.Object{objectplanmodifier.UseStateForUnknown()},
 				Attributes: map[string]schema.Attribute{
 					"type": schema.StringAttribute{
 						Required:   true,
@@ -131,23 +190,25 @@ func (r *mcpServerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 						Description: "none, proxy-passthrough, proxy-api-key or proxy-oauth for a custom server; " +
 							"apiKey for a built-in connector server that uses one org-shared key.",
 					},
-					"client_id":      schema.StringAttribute{Optional: true, Description: "OAuth client ID (proxy-oauth)."},
-					"auth_url":       schema.StringAttribute{Optional: true, Description: "OAuth authorization URL (proxy-oauth)."},
-					"token_url":      schema.StringAttribute{Optional: true, Description: "OAuth token URL (proxy-oauth)."},
-					"howto_markdown": schema.StringAttribute{Optional: true, Description: "Instructions shown to users (proxy-api-key)."},
+					"client_id":      keptString("OAuth client ID (proxy-oauth)."),
+					"auth_url":       keptString("OAuth authorization URL (proxy-oauth)."),
+					"token_url":      keptString("OAuth token URL (proxy-oauth)."),
+					"howto_markdown": keptString("Instructions shown to users (proxy-api-key)."),
 					"scopes": schema.ListAttribute{
 						ElementType: types.StringType,
 						Optional:    true,
 						Computed:    true,
-						Description: "OAuth scopes requested at sign-in (proxy-oauth). Left out, the server keeps the scopes it has, " +
-							"so scopes set in the dashboard stay; set [] to clear them. With no scopes, Willow requests the scopes the server advertises.",
+						Description: "OAuth scopes requested at sign-in (proxy-oauth); set [] to clear them. " +
+							"With no scopes, Willow requests the scopes the server advertises." + keptWhenLeftOut,
+						PlanModifiers: []planmodifier.List{listplanmodifier.UseStateForUnknown()},
 					},
 					"client": schema.StringAttribute{
 						CustomType: jsontypes.NormalizedType{},
 						Optional:   true,
 						Sensitive:  true,
 						Description: "OAuth client registration as JSON, such as jsonencode({ client_secret = var.secret }) (proxy-oauth). " +
-							"Write-only: Willow never returns it, so changes made outside Terraform are not detected.",
+							"Write-only: Willow never returns it, so changes made outside Terraform are not detected. " +
+							"Left out, Willow keeps the stored client and secret.",
 					},
 					"api_key": schema.StringAttribute{
 						Optional:  true,
@@ -155,38 +216,42 @@ func (r *mcpServerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 						Description: "The org-shared key (apiKey), such as a Kubernetes service-account token. Write-only: Willow never returns it, " +
 							"so a key changed in the dashboard is not detected. Left out, Willow keeps the stored key.",
 					},
-					"api_key_reset_deadline": schema.StringAttribute{
-						Optional:    true,
-						Description: "Date (ISO 8601) by which the key must be replaced; admins are alerted as it nears (apiKey).",
-					},
+					"api_key_reset_deadline": keptString("Date (ISO 8601) by which the key must be replaced; admins are alerted as it nears (apiKey)."),
 				},
 			},
 			"headers": schema.MapAttribute{
 				ElementType: types.StringType,
 				Optional:    true,
+				Computed:    true,
 				Sensitive:   true,
-				Description: "Headers sent to the upstream server. Willow returns secret values (auth, key and token headers) " +
-					"masked, keeping the last 4 characters of values 16 or longer, so a secret changed outside Terraform " +
-					"is detected only when those characters differ.",
+				Description: "Headers sent to the upstream server; set {} to remove them all. Willow never returns header values, " +
+					"so a value changed outside Terraform is not detected, and a header added in the dashboard shows as ********. " +
+					"After an import, the first apply writes the configured values once." + keptWhenLeftOut,
+				PlanModifiers: []planmodifier.Map{mapplanmodifier.UseStateForUnknown()},
 			},
-			"base_url": schema.StringAttribute{Optional: true},
+			"base_url": keptString("Base URL of a built-in connector server's upstream API."),
 			"settings": schema.MapAttribute{
 				ElementType: types.StringType,
 				Optional:    true,
+				Computed:    true,
 				Sensitive:   true,
-				Description: "Connector settings. Secret-named values are returned masked, like secret headers.",
+				Description: "Connector settings. Secret-named values may be returned masked, like secret headers." +
+					keptWhenLeftOut,
+				PlanModifiers: []planmodifier.Map{mapplanmodifier.UseStateForUnknown()},
 			},
-			"timeout_ms":         schema.Int64Attribute{Optional: true, Description: "How long a tool call may go silent, in ms (max 600000)."},
-			"max_response_chars": schema.Int64Attribute{Optional: true},
-			"disable_tools":      boolDefault(false, "Hide the server's tools."),
-			"disable_resources":  boolDefault(false, "Hide the server's resources."),
-			"disable_prompts":    boolDefault(false, "Hide the server's prompts."),
-			"auto_sync_tools":    boolDefault(true, "Keep the tool list in sync with the upstream server."),
-			"local_mcp":          boolDefault(false, "Run the server on the user's machine (stdio) rather than the gateway."),
+			"timeout_ms":         keptInt64("How long a tool call may go silent, in ms (max 600000)."),
+			"max_response_chars": keptInt64("Longest tool response passed on, in characters."),
+			"disable_tools":      keptBool("Hide the server's tools (custom server)."),
+			"disable_resources":  keptBool("Hide the server's resources (custom server)."),
+			"disable_prompts":    keptBool("Hide the server's prompts (custom server)."),
+			"auto_sync_tools":    keptBool("Keep the tool list in sync with the upstream server (custom server)."),
+			"local_mcp":          keptBool("Run the server on the user's machine (stdio) rather than the gateway (custom server)."),
 			"metadata": schema.StringAttribute{
-				CustomType:  jsontypes.NormalizedType{},
-				Optional:    true,
-				Description: "Free-form metadata as a JSON object.",
+				CustomType:    jsontypes.NormalizedType{},
+				Optional:      true,
+				Computed:      true,
+				Description:   "Free-form metadata as a JSON object; set jsonencode({}) to clear it." + keptWhenLeftOut,
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"gateway_id": schema.StringAttribute{
 				Optional: true,
@@ -209,231 +274,292 @@ func (r *mcpServerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 	}
 }
 
-func boolDefault(v bool, description string) schema.BoolAttribute {
-	return schema.BoolAttribute{Optional: true, Computed: true, Default: booldefault.StaticBool(v), Description: description}
-}
-
 func (r *mcpServerResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
 	r.client = clientFromResource(req, resp)
 }
 
-func (r *mcpServerResource) toInput(ctx context.Context, m mcpServerModel) (client.McpServerInput, diag.Diagnostics) {
-	var diags diag.Diagnostics
-	in := client.McpServerInput{
-		Slug:        m.Slug.ValueString(),
-		Name:        m.Name.ValueString(),
-		Description: m.Description.ValueString(),
-		LogoURL:     stringPtr(m.LogoURL),
-		Status:      m.Status.ValueString(),
-		McpProxy:    m.Config.ValueString(),
-		Metadata:    rawJSON(m.Metadata),
+func isKnown(v attr.Value) bool { return !v.IsNull() && !v.IsUnknown() }
+
+func authOf(ctx context.Context, o types.Object) (*mcpServerAuthModel, diag.Diagnostics) {
+	if !isKnown(o) {
+		return nil, nil
 	}
-	builtin := !m.Connector.IsNull() && !m.Connector.IsUnknown() &&
-		m.Connector.ValueString() != client.ProxyConnectorID
-	if builtin {
+	var a mcpServerAuthModel
+	diags := o.As(ctx, &a, objectAsOptions)
+	return &a, diags
+}
+
+func authObject(ctx context.Context, a *mcpServerAuthModel) (types.Object, diag.Diagnostics) {
+	if a == nil {
+		return types.ObjectNull(mcpServerAuthTypes), nil
+	}
+	return types.ObjectValueFrom(ctx, mcpServerAuthTypes, a)
+}
+
+func isBuiltin(connector types.String) bool {
+	return isKnown(connector) && connector.ValueString() != client.ProxyConnectorID
+}
+
+// toInput returns the write for m. With a prior state it holds only what
+// changed, so Willow keeps everything else as it is; a create (prior nil)
+// sends every known value.
+func (r *mcpServerResource) toInput(ctx context.Context, m mcpServerModel, prior *mcpServerModel) (client.McpServerInput, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	was := mcpServerModel{}
+	if prior != nil {
+		was = *prior
+	}
+	send := func(plan, state attr.Value) bool { return isKnown(plan) && (prior == nil || !plan.Equal(state)) }
+	builtin := isBuiltin(m.Connector)
+
+	in := client.McpServerInput{Slug: m.Slug.ValueString()}
+	if prior == nil && builtin {
 		in.ConnectorID = m.Connector.ValueString()
 	}
-	// Explicit empty values clear anything set outside Terraform; a connector
-	// server keeps the logo its connector seeded.
-	if in.LogoURL == nil && !builtin {
-		empty := ""
-		in.LogoURL = &empty
+	if send(m.Name, was.Name) {
+		in.Name = stringPtr(m.Name)
 	}
-	if in.Metadata == nil {
-		in.Metadata = []byte("null")
+	if send(m.Description, was.Description) {
+		in.Description = stringPtr(m.Description)
 	}
-
-	headers := map[string]string{}
-	if !m.Headers.IsNull() && !m.Headers.IsUnknown() {
-		diags.Append(m.Headers.ElementsAs(ctx, &headers, false)...)
+	if send(m.LogoURL, was.LogoURL) {
+		in.LogoURL = stringPtr(m.LogoURL)
 	}
-	keys := make([]string, 0, len(headers))
-	for k := range headers {
-		keys = append(keys, k)
+	if send(m.Status, was.Status) {
+		in.Status = m.Status.ValueString()
 	}
-	sort.Strings(keys)
-	rs := &client.RequestSettings{
-		Headers: make([]client.Header, 0, len(keys)),
-		BaseURL: stringPtr(m.BaseURL),
+	if send(m.Config, was.Config) {
+		in.McpProxy = m.Config.ValueString()
 	}
-	// Proxy settings only apply to a custom server.
-	if !builtin {
-		rs.ProxySettings = &client.ProxySettings{
-			DisableTools:     m.DisableTools.ValueBool(),
-			DisableResources: m.DisableResources.ValueBool(),
-			DisablePrompts:   m.DisablePrompts.ValueBool(),
-			AutoSyncTools:    m.AutoSyncTools.ValueBool(),
-			LocalMcp:         m.LocalMcp.ValueBool(),
-		}
+	if send(m.Metadata, was.Metadata) {
+		in.Metadata = rawJSON(m.Metadata)
 	}
-	for _, k := range keys {
-		rs.Headers = append(rs.Headers, client.Header{Key: k, Value: headers[k]})
+	if send(m.GatewayID, was.GatewayID) {
+		in.GatewayID = stringPtr(m.GatewayID)
 	}
-	if !m.Settings.IsNull() && !m.Settings.IsUnknown() {
-		rs.Settings = map[string]string{}
-		diags.Append(m.Settings.ElementsAs(ctx, &rs.Settings, false)...)
-	}
-	if !m.TimeoutMs.IsNull() && !m.TimeoutMs.IsUnknown() {
-		v := m.TimeoutMs.ValueInt64()
-		rs.TimeoutMs = &v
-	}
-	if !m.MaxResponseChars.IsNull() && !m.MaxResponseChars.IsUnknown() {
-		v := m.MaxResponseChars.ValueInt64()
-		rs.MaxResponseChars = &v
-	}
-	in.RequestSettings = rs
-
-	if m.Auth != nil {
-		in.AuthSettings = &client.AuthSettings{
-			AuthType:      m.Auth.Type.ValueString(),
-			ClientID:      stringPtr(m.Auth.ClientID),
-			AuthURL:       stringPtr(m.Auth.AuthURL),
-			TokenURL:      stringPtr(m.Auth.TokenURL),
-			HowtoMarkdown: stringPtr(m.Auth.HowtoMarkdown),
-			Client:        rawJSON(m.Auth.Client),
-		}
-		if !m.Auth.Scopes.IsNull() && !m.Auth.Scopes.IsUnknown() {
-			diags.Append(m.Auth.Scopes.ElementsAs(ctx, &in.AuthSettings.Scopes, false)...)
-		}
-		if in.AuthSettings.AuthType == "apiKey" {
-			in.AuthSettings.APIKey = stringPtr(m.Auth.APIKey)
-			in.AuthSettings.APIKeyResetDeadline = stringPtr(m.Auth.APIKeyReset)
-		}
-		if in.AuthSettings.AuthType == "proxy-oauth" && in.AuthSettings.Client == nil {
-			in.AuthSettings.Client = []byte("{}")
-		}
-	} else {
-		in.AuthSettings = &client.AuthSettings{AuthType: "none"}
-	}
-	if !m.GatewayID.IsNull() && !m.GatewayID.IsUnknown() {
-		v := m.GatewayID.ValueString()
-		in.GatewayID = &v
-	}
-	if !m.OAuthOnGateway.IsNull() && !m.OAuthOnGateway.IsUnknown() {
+	if send(m.OAuthOnGateway, was.OAuthOnGateway) {
 		v := m.OAuthOnGateway.ValueBool()
 		in.OAuthOnGateway = &v
+	}
+
+	if send(m.Auth, was.Auth) {
+		a, d := authOf(ctx, m.Auth)
+		diags.Append(d...)
+		if a != nil {
+			in.AuthSettings = authInput(ctx, a, &diags)
+		}
+	}
+
+	requestFields := [][2]attr.Value{
+		{m.Headers, was.Headers}, {m.BaseURL, was.BaseURL}, {m.Settings, was.Settings},
+		{m.TimeoutMs, was.TimeoutMs}, {m.MaxResponseChars, was.MaxResponseChars},
+	}
+	if !builtin {
+		requestFields = append(requestFields,
+			[2]attr.Value{m.DisableTools, was.DisableTools}, [2]attr.Value{m.DisableResources, was.DisableResources},
+			[2]attr.Value{m.DisablePrompts, was.DisablePrompts}, [2]attr.Value{m.AutoSyncTools, was.AutoSyncTools},
+			[2]attr.Value{m.LocalMcp, was.LocalMcp})
+	}
+	for _, f := range requestFields {
+		if send(f[0], f[1]) {
+			// Willow replaces the request settings of a Terraform-managed
+			// server, so a write carries every known one, not just the change.
+			in.RequestSettings = requestSettingsInput(ctx, m, builtin, &diags)
+			break
+		}
 	}
 	return in, diags
 }
 
-// apply copies the server's view into m, keeping write-only values from m.
+func authInput(ctx context.Context, a *mcpServerAuthModel, diags *diag.Diagnostics) *client.AuthSettings {
+	out := &client.AuthSettings{AuthType: a.Type.ValueString()}
+	if out.AuthType == "none" {
+		return out
+	}
+	out.ClientID = stringPtr(a.ClientID)
+	out.AuthURL = stringPtr(a.AuthURL)
+	out.TokenURL = stringPtr(a.TokenURL)
+	out.HowtoMarkdown = stringPtr(a.HowtoMarkdown)
+	out.Client = rawJSON(a.Client)
+	if isKnown(a.Scopes) {
+		scopes := []string{}
+		diags.Append(a.Scopes.ElementsAs(ctx, &scopes, false)...)
+		out.Scopes = &scopes
+	}
+	if out.AuthType == "apiKey" {
+		out.APIKey = stringPtr(a.APIKey)
+		out.APIKeyResetDeadline = stringPtr(a.APIKeyReset)
+	}
+	return out
+}
+
+func requestSettingsInput(ctx context.Context, m mcpServerModel, builtin bool, diags *diag.Diagnostics) *client.RequestSettings {
+	rs := &client.RequestSettings{BaseURL: stringPtr(m.BaseURL)}
+	if isKnown(m.Headers) {
+		values := map[string]string{}
+		diags.Append(m.Headers.ElementsAs(ctx, &values, false)...)
+		keys := make([]string, 0, len(values))
+		for k := range values {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		headers := make([]client.Header, 0, len(keys))
+		for _, k := range keys {
+			headers = append(headers, client.Header{Key: k, Value: values[k]})
+		}
+		rs.Headers = &headers
+	}
+	if isKnown(m.Settings) {
+		settings := map[string]string{}
+		diags.Append(m.Settings.ElementsAs(ctx, &settings, false)...)
+		rs.Settings = &settings
+	}
+	if isKnown(m.TimeoutMs) {
+		v := m.TimeoutMs.ValueInt64()
+		rs.TimeoutMs = &v
+	}
+	if isKnown(m.MaxResponseChars) {
+		v := m.MaxResponseChars.ValueInt64()
+		rs.MaxResponseChars = &v
+	}
+	if !builtin {
+		ps := &client.ProxySettings{
+			DisableTools:     boolPtr(m.DisableTools),
+			DisableResources: boolPtr(m.DisableResources),
+			DisablePrompts:   boolPtr(m.DisablePrompts),
+			AutoSyncTools:    boolPtr(m.AutoSyncTools),
+			LocalMcp:         boolPtr(m.LocalMcp),
+		}
+		if *ps != (client.ProxySettings{}) {
+			rs.ProxySettings = ps
+		}
+	}
+	return rs
+}
+
+// apply copies the server's view into m, keeping write-only values from m and
+// the values Willow returns masked or trimmed.
 func (r *mcpServerResource) apply(ctx context.Context, s *client.McpServer, m *mcpServerModel) diag.Diagnostics {
 	var diags diag.Diagnostics
 	m.ID = types.StringValue(s.ID)
 	m.Slug = types.StringValue(s.Slug)
-	m.Name = types.StringValue(s.Name)
-	m.Description = types.StringValue(s.Description)
-	builtin := s.ConnectorID != client.ProxyConnectorID
-	if (s.LogoURL != nil && *s.LogoURL != "" && !builtin) || !m.LogoURL.IsNull() {
-		m.LogoURL = stringOrNull(s.LogoURL)
-	}
+	m.Name = keepTrimmed(m.Name, &s.Name)
+	m.Description = keepTrimmed(m.Description, &s.Description)
+	m.LogoURL = keepTrimmed(m.LogoURL, s.LogoURL)
 	m.Status = types.StringValue(s.Status)
 	m.Connector = types.StringValue(s.ConnectorID)
 	m.GatewayID = stringOrNull(s.GatewayID)
 	m.OAuthOnGateway = types.BoolValue(s.OAuthOnGateway)
-	if s.McpProxy != nil {
-		if m.Config.IsNull() || m.Config.IsUnknown() {
-			m.Config = compactJSON([]byte(*s.McpProxy))
-		} else {
-			m.Config = syncJSON(m.Config, []byte(*s.McpProxy))
-		}
-	}
-	if m.Metadata.IsNull() && len(s.Metadata) > 0 && string(s.Metadata) != "null" && string(s.Metadata) != "{}" {
-		m.Metadata = compactJSON(s.Metadata)
-	} else {
-		m.Metadata = syncJSON(m.Metadata, s.Metadata)
+
+	switch {
+	case s.McpProxy == nil:
+		m.Config = jsontypes.NewNormalizedNull()
+	case isKnown(m.Config):
+		m.Config = syncJSON(m.Config, []byte(*s.McpProxy))
+	default:
+		m.Config = compactJSON([]byte(*s.McpProxy))
 	}
 
-	if a := s.AuthSettings; a != nil && a.AuthType != "" && a.AuthType != "none" {
-		prevClient := jsontypes.NewNormalizedNull()
-		prevAPIKey := types.StringNull()
-		if m.Auth != nil {
-			prevClient = m.Auth.Client
-			prevAPIKey = m.Auth.APIKey
-		}
-		scopes := types.ListNull(types.StringType)
-		if m.Auth != nil && !m.Auth.Scopes.IsNull() && len(m.Auth.Scopes.Elements()) == 0 && len(a.Scopes) == 0 {
-			// Willow stores no scopes for an empty list.
-			scopes = m.Auth.Scopes
-		} else if len(a.Scopes) > 0 {
-			sv, d := types.ListValueFrom(ctx, types.StringType, a.Scopes)
-			diags.Append(d...)
-			scopes = sv
-		}
-		m.Auth = &mcpServerAuthModel{
-			Type:          types.StringValue(a.AuthType),
-			ClientID:      stringOrNull(a.ClientID),
-			AuthURL:       stringOrNull(a.AuthURL),
-			TokenURL:      stringOrNull(a.TokenURL),
-			HowtoMarkdown: stringOrNull(a.HowtoMarkdown),
-			Scopes:        scopes,
-			Client:        prevClient,
-			APIKey:        prevAPIKey,
-			APIKeyReset:   stringOrNull(a.APIKeyResetDeadline),
-		}
-	} else if m.Auth != nil && m.Auth.Type.ValueString() != "none" {
-		m.Auth = nil
+	emptyMetadata := len(s.Metadata) == 0 || string(s.Metadata) == "null" || string(s.Metadata) == "{}"
+	switch {
+	case isKnown(m.Metadata) && emptyMetadata && isEmptyJSONObject(m.Metadata.ValueString()):
+		// Clearing writes {}, which Willow may store as null.
+	case isKnown(m.Metadata):
+		m.Metadata = syncJSON(m.Metadata, s.Metadata)
+	case emptyMetadata:
+		m.Metadata = jsontypes.NewNormalizedNull()
+	default:
+		m.Metadata = compactJSON(s.Metadata)
 	}
+
+	diags.Append(r.applyAuth(ctx, s.AuthSettings, m)...)
 
 	rs := s.RequestSettings
 	if rs == nil {
 		rs = &client.RequestSettings{}
 	}
-	prevHeaders := map[string]string{}
-	if !m.Headers.IsNull() && !m.Headers.IsUnknown() {
-		diags.Append(m.Headers.ElementsAs(ctx, &prevHeaders, false)...)
-	}
-	if len(rs.Headers) == 0 && m.Headers.IsNull() {
-		// keep null
-	} else {
-		headers := make(map[string]string, len(rs.Headers))
-		for _, h := range rs.Headers {
-			headers[h.Key] = keepHintedSecret(prevHeaders, h.Key, h.Value)
+	var remoteHeaders map[string]string
+	if rs.Headers != nil {
+		remoteHeaders = make(map[string]string, len(*rs.Headers))
+		for _, h := range *rs.Headers {
+			remoteHeaders[h.Key] = h.Value
 		}
-		hv, d := types.MapValueFrom(ctx, types.StringType, headers)
-		diags.Append(d...)
-		m.Headers = hv
 	}
+	m.Headers = keepMaskedMap(ctx, m.Headers, remoteHeaders, &diags)
+	var remoteSettings map[string]string
+	if rs.Settings != nil {
+		remoteSettings = *rs.Settings
+	}
+	m.Settings = keepMaskedMap(ctx, m.Settings, remoteSettings, &diags)
 	// A connector server is seeded with an empty baseUrl.
-	if rs.BaseURL != nil && *rs.BaseURL == "" && m.BaseURL.IsNull() {
+	if rs.BaseURL != nil && *rs.BaseURL == "" && !isKnown(m.BaseURL) {
 		m.BaseURL = types.StringNull()
 	} else {
-		m.BaseURL = stringOrNull(rs.BaseURL)
+		m.BaseURL = keepTrimmed(m.BaseURL, rs.BaseURL)
 	}
-	if len(rs.Settings) == 0 && m.Settings.IsNull() {
-		// keep null
-	} else {
-		prevSettings := map[string]string{}
-		if !m.Settings.IsNull() && !m.Settings.IsUnknown() {
-			diags.Append(m.Settings.ElementsAs(ctx, &prevSettings, false)...)
-		}
-		settings := make(map[string]string, len(rs.Settings))
-		for k, v := range rs.Settings {
-			settings[k] = keepHintedSecret(prevSettings, k, v)
-		}
-		sv, d := types.MapValueFrom(ctx, types.StringType, settings)
-		diags.Append(d...)
-		m.Settings = sv
-	}
-	if rs.TimeoutMs != nil {
-		m.TimeoutMs = types.Int64Value(*rs.TimeoutMs)
-	} else {
-		m.TimeoutMs = types.Int64Null()
-	}
-	if rs.MaxResponseChars != nil {
-		m.MaxResponseChars = types.Int64Value(*rs.MaxResponseChars)
-	} else {
-		m.MaxResponseChars = types.Int64Null()
-	}
+	m.TimeoutMs = int64OrNull(rs.TimeoutMs)
+	m.MaxResponseChars = int64OrNull(rs.MaxResponseChars)
+
 	ps := rs.ProxySettings
 	if ps == nil {
-		ps = &client.ProxySettings{AutoSyncTools: true}
+		ps = &client.ProxySettings{}
 	}
-	m.DisableTools = types.BoolValue(ps.DisableTools)
-	m.DisableResources = types.BoolValue(ps.DisableResources)
-	m.DisablePrompts = types.BoolValue(ps.DisablePrompts)
-	m.AutoSyncTools = types.BoolValue(ps.AutoSyncTools)
-	m.LocalMcp = types.BoolValue(ps.LocalMcp)
+	m.DisableTools = types.BoolValue(boolOr(ps.DisableTools, false))
+	m.DisableResources = types.BoolValue(boolOr(ps.DisableResources, false))
+	m.DisablePrompts = types.BoolValue(boolOr(ps.DisablePrompts, false))
+	m.AutoSyncTools = types.BoolValue(boolOr(ps.AutoSyncTools, true))
+	m.LocalMcp = types.BoolValue(boolOr(ps.LocalMcp, false))
+	return diags
+}
+
+func (r *mcpServerResource) applyAuth(ctx context.Context, a *client.AuthSettings, m *mcpServerModel) diag.Diagnostics {
+	prior, diags := authOf(ctx, m.Auth)
+	if a == nil || a.AuthType == "" || a.AuthType == "none" {
+		var none *mcpServerAuthModel
+		if prior != nil && prior.Type.ValueString() == "none" {
+			none = &mcpServerAuthModel{
+				Type: prior.Type, ClientID: types.StringNull(), AuthURL: types.StringNull(), TokenURL: types.StringNull(),
+				HowtoMarkdown: types.StringNull(), Scopes: types.ListNull(types.StringType),
+				Client: jsontypes.NewNormalizedNull(), APIKey: types.StringNull(), APIKeyReset: types.StringNull(),
+			}
+		}
+		o, d := authObject(ctx, none)
+		diags.Append(d...)
+		m.Auth = o
+		return diags
+	}
+	out := &mcpServerAuthModel{
+		Type:        types.StringValue(a.AuthType),
+		Scopes:      types.ListNull(types.StringType),
+		Client:      jsontypes.NewNormalizedNull(),
+		APIKey:      types.StringNull(),
+		APIKeyReset: stringOrNull(a.APIKeyResetDeadline),
+	}
+	keep := mcpServerAuthModel{}
+	if prior != nil {
+		keep = *prior
+		if isKnown(prior.Client) {
+			out.Client = prior.Client
+		}
+		if isKnown(prior.APIKey) {
+			out.APIKey = prior.APIKey
+		}
+	}
+	out.ClientID = keepTrimmed(keep.ClientID, a.ClientID)
+	out.AuthURL = keepTrimmed(keep.AuthURL, a.AuthURL)
+	out.TokenURL = keepTrimmed(keep.TokenURL, a.TokenURL)
+	out.HowtoMarkdown = keepTrimmed(keep.HowtoMarkdown, a.HowtoMarkdown)
+	if a.Scopes != nil && len(*a.Scopes) > 0 {
+		sv, d := types.ListValueFrom(ctx, types.StringType, *a.Scopes)
+		diags.Append(d...)
+		out.Scopes = sv
+	} else if isKnown(keep.Scopes) && len(keep.Scopes.Elements()) == 0 {
+		// Willow stores no scopes for an empty list.
+		out.Scopes = keep.Scopes
+	}
+	o, d := authObject(ctx, out)
+	diags.Append(d...)
+	m.Auth = o
 	return diags
 }
 
@@ -443,14 +569,7 @@ func (r *mcpServerResource) Create(ctx context.Context, req resource.CreateReque
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	builtin := !plan.Connector.IsNull() && !plan.Connector.IsUnknown() &&
-		plan.Connector.ValueString() != client.ProxyConnectorID
-	if plan.Config.IsNull() && !builtin {
-		resp.Diagnostics.AddAttributeError(path.Root("config"), "config is required to create an MCP server",
-			"Set config for a custom server, or set connector to create a built-in connector server such as kubernetes.")
-		return
-	}
-	in, diags := r.toInput(ctx, plan)
+	in, diags := r.toInput(ctx, plan, nil)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -489,20 +608,16 @@ func (r *mcpServerResource) Read(ctx context.Context, req resource.ReadRequest, 
 }
 
 func (r *mcpServerResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan mcpServerModel
+	var plan, state mcpServerModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	in, diags := r.toInput(ctx, plan)
+	in, diags := r.toInput(ctx, plan, &state)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
-	}
-	var stateGateway types.String
-	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("gateway_id"), &stateGateway)...)
-	if plan.GatewayID.Equal(stateGateway) {
-		in.GatewayID = nil
 	}
 	slug := plan.Slug.ValueString()
 	if err := r.client.UpdateMcpServer(ctx, slug, in); err != nil {
@@ -540,7 +655,7 @@ func (r *mcpServerResource) Delete(ctx context.Context, req resource.DeleteReque
 			return
 		}
 	}
-	if err := r.client.DeleteMcpServer(ctx, slug); err != nil && !client.IsNotFound(err) {
+	if err := r.client.DeleteMcpServer(ctx, slug, server.Status); err != nil && !client.IsNotFound(err) {
 		resp.Diagnostics.AddError("Deleting MCP server failed", err.Error())
 	}
 }
@@ -560,32 +675,151 @@ func (r *mcpServerResource) ModifyPlan(ctx context.Context, req resource.ModifyP
 	if req.Plan.Raw.IsNull() {
 		return
 	}
-	resp.Diagnostics.Append(r.planScopes(ctx, req, resp)...)
-	if !req.State.Raw.IsNull() {
+	if req.State.Raw.IsNull() {
+		resp.Diagnostics.Append(r.planCreate(ctx, req)...)
+		resp.Diagnostics.Append(r.planReplacedStatus(ctx, req, resp)...)
+	} else {
+		resp.Diagnostics.Append(r.planSlugChangeStatus(ctx, req)...)
 		resp.Diagnostics.Append(r.planGateway(ctx, req, resp)...)
-	}
-}
-
-// planScopes keeps the stored scopes of a proxy-oauth server whose
-// configuration leaves them out.
-func (r *mcpServerResource) planScopes(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) diag.Diagnostics {
-	var diags diag.Diagnostics
-	var planType, stateType types.String
-	var configScopes types.List
-	scopesPath := path.Root("auth").AtName("scopes")
-	diags.Append(req.Plan.GetAttribute(ctx, path.Root("auth").AtName("type"), &planType)...)
-	diags.Append(req.Config.GetAttribute(ctx, scopesPath, &configScopes)...)
-	if diags.HasError() || planType.IsNull() || !configScopes.IsNull() {
-		return diags
-	}
-	scopes := types.ListNull(types.StringType)
-	if !req.State.Raw.IsNull() {
-		diags.Append(req.State.GetAttribute(ctx, path.Root("auth").AtName("type"), &stateType)...)
-		if planType.ValueString() == "proxy-oauth" && stateType.ValueString() == "proxy-oauth" {
-			diags.Append(req.State.GetAttribute(ctx, scopesPath, &scopes)...)
+		for _, name := range []string{"name", "description", "logo_url"} {
+			resp.Diagnostics.Append(planTrimmed(ctx, req, resp, path.Root(name))...)
 		}
 	}
-	diags.Append(resp.Plan.SetAttribute(ctx, scopesPath, scopes)...)
+	resp.Diagnostics.Append(r.planAuth(ctx, req, resp)...)
+}
+
+// planTrimmed keeps the stored value of a string Willow trims when the
+// configuration differs from it only in surrounding whitespace, such as a
+// heredoc's trailing newline after an import.
+func planTrimmed(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse, p path.Path) diag.Diagnostics {
+	var diags diag.Diagnostics
+	var config, state types.String
+	diags.Append(req.Config.GetAttribute(ctx, p, &config)...)
+	diags.Append(req.State.GetAttribute(ctx, p, &state)...)
+	if diags.HasError() || !isKnown(config) || !isKnown(state) || config.Equal(state) ||
+		strings.TrimSpace(config.ValueString()) != strings.TrimSpace(state.ValueString()) {
+		return diags
+	}
+	diags.Append(resp.Plan.SetAttribute(ctx, p, state)...)
+	return diags
+}
+
+// planCreate checks what only a new server needs.
+func (r *mcpServerResource) planCreate(ctx context.Context, req resource.ModifyPlanRequest) diag.Diagnostics {
+	var diags diag.Diagnostics
+	var connector types.String
+	var config jsontypes.Normalized
+	var auth types.Object
+	diags.Append(req.Config.GetAttribute(ctx, path.Root("connector"), &connector)...)
+	diags.Append(req.Config.GetAttribute(ctx, path.Root("config"), &config)...)
+	diags.Append(req.Config.GetAttribute(ctx, path.Root("auth"), &auth)...)
+	if diags.HasError() || connector.IsUnknown() {
+		return diags
+	}
+	if !isBuiltin(connector) && config.IsNull() {
+		diags.AddAttributeError(path.Root("config"), "config is required to create an MCP server",
+			"Set config for a custom server, or set connector to create a built-in connector server such as kubernetes.")
+	}
+	if isBuiltin(connector) && auth.IsNull() {
+		diags.AddAttributeError(path.Root("auth"), "Missing auth",
+			"A built-in connector server needs auth: apiKey with api_key, or none for a connector without sign-in.")
+	}
+	return diags
+}
+
+// planReplacedStatus keeps the status of the server a create replaces under the
+// same slug (taint, gateway or connector change), so a published one stays
+// published instead of coming back as a draft. Terraform plans the create half
+// of a replacement without the prior state, so the server is looked up by
+// slug, and planned again during apply after the old server is deleted, so
+// the status Delete removed is remembered. A server new to its slug is
+// created as a draft, which the plan warns about.
+func (r *mcpServerResource) planReplacedStatus(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) diag.Diagnostics {
+	var diags diag.Diagnostics
+	var status, slug types.String
+	diags.Append(req.Config.GetAttribute(ctx, path.Root("status"), &status)...)
+	diags.Append(req.Config.GetAttribute(ctx, path.Root("slug"), &slug)...)
+	if diags.HasError() || !status.IsNull() || !isKnown(slug) || r.client == nil {
+		return diags
+	}
+	replaced, found := r.client.DeletedMcpServerStatus(slug.ValueString())
+	if !found {
+		server, err := r.client.GetMcpServer(ctx, slug.ValueString())
+		if client.IsNotFound(err) {
+			diags.AddAttributeWarning(path.Root("status"), "The new MCP server is created as a draft",
+				fmt.Sprintf("MCP server %q is created as a draft that users can't reach. "+
+					"Set status = \"active\" to publish it.", slug.ValueString()))
+			return diags
+		}
+		if err != nil {
+			diags.AddError("Reading MCP server failed", err.Error())
+			return diags
+		}
+		replaced = server.Status
+	}
+	diags.Append(resp.Plan.SetAttribute(ctx, path.Root("status"), types.StringValue(replaced))...)
+	return diags
+}
+
+// planSlugChangeStatus warns that a new slug creates a draft when the config
+// leaves status out: the replacement can't find the published server it
+// replaces under the new slug.
+func (r *mcpServerResource) planSlugChangeStatus(ctx context.Context, req resource.ModifyPlanRequest) diag.Diagnostics {
+	var diags diag.Diagnostics
+	var configSlug, stateSlug, configStatus, stateStatus types.String
+	diags.Append(req.Config.GetAttribute(ctx, path.Root("slug"), &configSlug)...)
+	diags.Append(req.State.GetAttribute(ctx, path.Root("slug"), &stateSlug)...)
+	diags.Append(req.Config.GetAttribute(ctx, path.Root("status"), &configStatus)...)
+	diags.Append(req.State.GetAttribute(ctx, path.Root("status"), &stateStatus)...)
+	if diags.HasError() || !isKnown(configSlug) || configSlug.Equal(stateSlug) ||
+		!configStatus.IsNull() || stateStatus.ValueString() != "active" {
+		return diags
+	}
+	diags.AddAttributeWarning(path.Root("status"), "The replacement MCP server is created as a draft",
+		fmt.Sprintf("Changing slug from %q to %q replaces the published server with a new one, created as a draft "+
+			"that users can't reach. Set status = \"active\" to publish it.", stateSlug.ValueString(), configSlug.ValueString()))
+	return diags
+}
+
+// planAuth leaves the auth attributes the configuration doesn't set to be
+// read back when the sign-in is new or changes type: the old type's values
+// don't carry over.
+func (r *mcpServerResource) planAuth(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) diag.Diagnostics {
+	var diags diag.Diagnostics
+	var configAuth types.Object
+	var planType, stateType types.String
+	authPath := path.Root("auth")
+	diags.Append(req.Config.GetAttribute(ctx, authPath, &configAuth)...)
+	if diags.HasError() || !isKnown(configAuth) {
+		return diags
+	}
+	diags.Append(resp.Plan.GetAttribute(ctx, authPath.AtName("type"), &planType)...)
+	if !req.State.Raw.IsNull() {
+		var stateAuth types.Object
+		diags.Append(req.State.GetAttribute(ctx, authPath, &stateAuth)...)
+		if isKnown(stateAuth) {
+			diags.Append(req.State.GetAttribute(ctx, authPath.AtName("type"), &stateType)...)
+		}
+	}
+	if diags.HasError() || planType.Equal(stateType) {
+		return diags
+	}
+	for _, name := range mcpServerAuthComputed {
+		p := authPath.AtName(name)
+		if name == "scopes" {
+			var v types.List
+			diags.Append(req.Config.GetAttribute(ctx, p, &v)...)
+			if v.IsNull() {
+				diags.Append(resp.Plan.SetAttribute(ctx, p, types.ListUnknown(types.StringType))...)
+			}
+			continue
+		}
+		var v types.String
+		diags.Append(req.Config.GetAttribute(ctx, p, &v)...)
+		if v.IsNull() {
+			diags.Append(resp.Plan.SetAttribute(ctx, p, types.StringUnknown())...)
+		}
+	}
 	return diags
 }
 
@@ -622,20 +856,26 @@ func (r *mcpServerResource) ValidateConfig(ctx context.Context, req resource.Val
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if m.Auth != nil && !m.Auth.Scopes.IsNull() && !m.Auth.Type.IsUnknown() && m.Auth.Type.ValueString() != "proxy-oauth" {
+	a, diags := authOf(ctx, m.Auth)
+	resp.Diagnostics.Append(diags...)
+	if a != nil && !a.Scopes.IsNull() && !a.Type.IsUnknown() && a.Type.ValueString() != "proxy-oauth" {
 		resp.Diagnostics.AddAttributeError(path.Root("auth").AtName("scopes"), "Scopes need proxy-oauth",
 			"auth.scopes is only for auth type proxy-oauth.")
 	}
-	if m.Connector.IsNull() || m.Connector.IsUnknown() ||
-		m.Connector.ValueString() == client.ProxyConnectorID {
+	if !isBuiltin(m.Connector) {
 		return
 	}
 	if !m.Config.IsNull() {
 		resp.Diagnostics.AddAttributeError(path.Root("config"), "Conflicting MCP server settings",
 			"A built-in connector server takes no config; remove config or connector.")
 	}
-	if m.Auth == nil {
-		resp.Diagnostics.AddAttributeError(path.Root("auth"), "Missing auth",
-			"A built-in connector server needs auth: apiKey with api_key, or none for a connector without sign-in.")
+	for name, v := range map[string]types.Bool{
+		"disable_tools": m.DisableTools, "disable_resources": m.DisableResources, "disable_prompts": m.DisablePrompts,
+		"auto_sync_tools": m.AutoSyncTools, "local_mcp": m.LocalMcp,
+	} {
+		if !v.IsNull() {
+			resp.Diagnostics.AddAttributeError(path.Root(name), "Custom server setting",
+				name+" applies only to a custom server; remove it or connector.")
+		}
 	}
 }

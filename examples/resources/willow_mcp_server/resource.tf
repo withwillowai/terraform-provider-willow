@@ -1,8 +1,10 @@
-# A remote MCP server users sign in to with OAuth.
+# A remote MCP server users sign in to with OAuth. A new server is a draft
+# unless status says active.
 resource "willow_mcp_server" "github" {
   slug        = "github"
   name        = "GitHub"
   description = "Issues, pull requests and code search"
+  status      = "active"
   config      = jsonencode({ url = "https://api.githubcopilot.com/mcp/" })
 
   auth = {
