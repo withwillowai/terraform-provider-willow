@@ -3,12 +3,12 @@
 page_title: "willow_background_agent Resource - willow"
 subcategory: ""
 description: |-
-  A background agent: an AI agent that runs on Willow with the tools, skills and rules you give it, triggered on a schedule, from Slack, email, webhooks or the API. Nested settings take the same JSON as the Background Agents API, so anything the API accepts can be managed.
+  A background agent: an AI agent that runs on Willow with the tools, skills and rules you give it, triggered on a schedule, from Slack, email, webhooks or the API. Nested settings take the same JSON as the Background Agents API, so anything the API accepts can be managed. Terraform edits the deployed agent directly, also with the Agent Drafts beta on; a draft started in the dashboard stays pending. An attribute left out is not managed: the agent keeps its current value.
 ---
 
 # willow_background_agent (Resource)
 
-A background agent: an AI agent that runs on Willow with the tools, skills and rules you give it, triggered on a schedule, from Slack, email, webhooks or the API. Nested settings take the same JSON as the Background Agents API, so anything the API accepts can be managed.
+A background agent: an AI agent that runs on Willow with the tools, skills and rules you give it, triggered on a schedule, from Slack, email, webhooks or the API. Nested settings take the same JSON as the Background Agents API, so anything the API accepts can be managed. Terraform edits the deployed agent directly, also with the Agent Drafts beta on; a draft started in the dashboard stays pending. An attribute left out is not managed: the agent keeps its current value.
 
 ## Example Usage
 
@@ -56,16 +56,20 @@ output "triage_agent_secret" {
 
 ### Optional
 
-- `capabilities` (String) JSON object of what the agent can use: { tools = [...], skills = [...], rules = [...] }. Each list replaces the stored one; removing the attribute clears all three.
-- `description` (String)
-- `icon` (String) Emoji or image URL.
-- `owner_ids` (Set of String) Willow user IDs of the agent's owners. Left unset, owners are managed in the dashboard.
+> **NOTE**: [Write-only arguments](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments) are supported in Terraform 1.11 and later.
+
+- `capabilities` (String) JSON object of what the agent can use: { tools = [...], skills = [...], rules = [...] }. Each list replaces the stored one; set a list to [] to clear it. Left out, Willow keeps its current value, including one set in the dashboard.
+- `description` (String) Description; set "" to clear it. Left out, Willow keeps its current value, including one set in the dashboard.
+- `icon` (String) Emoji or image URL; set "" to clear it. Left out, Willow keeps its current value, including one set in the dashboard.
+- `owner_ids` (Set of String) Willow user IDs of the agent's owners. Left out, Willow keeps its current value, including one set in the dashboard.
 - `platform` (String) Where the agent runs, such as custom (Willow's runtime, the default) or another supported platform.
-- `platform_config` (String) JSON configuration for the platform, such as jsonencode({ model = "...", system_prompt = "..." }).
-- `settings` (String) JSON object of agent settings (access, budget, limits, memory, git_proxy, agent_modes, ...). The API merges settings, so a key you remove keeps its last value until you set it explicitly.
-- `short_description` (String)
-- `status` (String) active or disabled. Defaults to active.
-- `triggers` (String) JSON array of triggers: { id, type, name, enabled, message, schedule = { frequency, hour, day_of_week, cron, timezone } }. Removing the attribute removes every trigger.
+- `platform_config` (String) JSON configuration for the platform, such as jsonencode({ model = "...", system_prompt = "..." }). Left out, Willow keeps its current value, including one set in the dashboard.
+- `settings` (String) JSON object of agent settings (access, budget, limits, memory, git_proxy, agent_modes, output_destinations, ...). The API merges settings, so a key you remove keeps its last value until you set it explicitly. Put output destination secrets in webhook_secrets_wo, not here. Left out, Willow keeps its current value, including one set in the dashboard.
+- `short_description` (String) One-line description; set "" to clear it. Left out, Willow keeps its current value, including one set in the dashboard.
+- `status` (String) active or disabled. A new agent starts as Willow creates it: active, or waiting for approval when the organization reviews new agents. Left out, Willow keeps its current value, including one set in the dashboard.
+- `triggers` (String) JSON array of triggers: { id, type, name, enabled, message, schedule = { frequency, hour, day_of_week, cron, timezone } }. Set jsonencode([]) to remove every trigger. Put webhook signing secrets in webhook_secrets_wo, not here. Left out, Willow keeps its current value, including one set in the dashboard.
+- `webhook_secrets_wo` (Map of String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) Signing secrets, never stored in plan or state (Terraform 1.11 or later). Keys are "trigger:<trigger id>" for a webhook trigger and "output_destination:<destination id>" for an output destination. Sent on create and whenever webhook_secrets_wo_version changes; Willow keeps a stored secret otherwise.
+- `webhook_secrets_wo_version` (Number) Change this to send webhook_secrets_wo again, for example after rotating a secret.
 
 ### Read-Only
 

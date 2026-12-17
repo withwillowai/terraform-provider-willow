@@ -3,12 +3,12 @@
 page_title: "willow_log_providers Resource - willow"
 subcategory: ""
 description: |-
-  Where Willow streams audit logs (Admin Settings > Log Providers): Splunk, Loki, Coralogix, a webhook, CrowdStrike, Panther, Google SecOps, S3, Artemis, Microsoft Sentinel or IBM QRadar. Manages the whole list; destroying it removes every provider. The API token needs the admin:write scope.
+  Where Willow streams audit logs (Admin Settings > Log Providers): Splunk, Loki, Coralogix, a webhook, CrowdStrike, Panther, Google SecOps, S3, Artemis, Microsoft Sentinel or IBM QRadar. Manages the whole list; destroying it removes every provider. When providers were already set in the dashboard, import them first (terraform import willow_log_providers. log_providers) so none is removed unseen. The API token needs the admin:write scope.
 ---
 
 # willow_log_providers (Resource)
 
-Where Willow streams audit logs (Admin Settings > Log Providers): Splunk, Loki, Coralogix, a webhook, CrowdStrike, Panther, Google SecOps, S3, Artemis, Microsoft Sentinel or IBM QRadar. Manages the whole list; destroying it removes every provider. The API token needs the admin:write scope.
+Where Willow streams audit logs (Admin Settings > Log Providers): Splunk, Loki, Coralogix, a webhook, CrowdStrike, Panther, Google SecOps, S3, Artemis, Microsoft Sentinel or IBM QRadar. Manages the whole list; destroying it removes every provider. When providers were already set in the dashboard, import them first (terraform import willow_log_providers.<name> log_providers) so none is removed unseen. The API token needs the admin:write scope.
 
 ## Example Usage
 
@@ -36,7 +36,7 @@ resource "willow_log_providers" "this" {
 
 ### Required
 
-- `transports` (String, Sensitive) JSON array of providers, each with a type and that provider's fields, such as jsonencode([{ type = "splunk", host = "splunk.acme.com", token = var.splunk_token }]). Secrets come back as hints, so one changed outside Terraform is detected only when its last 4 characters change, on secrets of 16 characters or more.
+- `transports` (String, Sensitive) JSON array of providers, each with a type and that provider's fields, such as jsonencode([{ type = "splunk", host = "splunk.acme.com", token = var.splunk_token }]). Secrets come back as hints, so one changed outside Terraform is detected only when its last 4 characters change, on secrets of 16 characters or more. A field a provider leaves out, such as anonymous, events or content, keeps its stored value; set it to null to remove it.
 
 ### Read-Only
 

@@ -183,10 +183,10 @@ func TestAccBackgroundAgent(t *testing.T) {
 				),
 			},
 			{
-				Config: providerBlock(f) + fmt.Sprintf(agentConfig, "Triage v2", "", ""),
+				Config: providerBlock(f) + fmt.Sprintf(agentConfig, "Triage v2", `description = ""`, `triggers = jsonencode([])`),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("willow_background_agent.triage", "name", "Triage v2"),
-					resource.TestCheckNoResourceAttr("willow_background_agent.triage", "description"),
+					resource.TestCheckResourceAttr("willow_background_agent.triage", "description", ""),
 					stored(func(a map[string]any) error {
 						if n := len(a["triggers"].([]any)); n != 0 {
 							return fmt.Errorf("removed triggers still stored: %d", n)

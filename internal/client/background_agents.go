@@ -45,9 +45,13 @@ func agentPath(id string) string {
 	return "/api/background-agents/" + url.PathEscape(id)
 }
 
+// live reads and writes the deployed agent, not its Agent Drafts draft: a
+// Terraform edit has no Publish step.
+var live = url.Values{"live": {"true"}}
+
 func (c *Client) GetBackgroundAgent(ctx context.Context, id string) (*BackgroundAgent, error) {
 	var out envelope[BackgroundAgent]
-	if err := c.do(ctx, http.MethodGet, agentPath(id), nil, nil, &out); err != nil {
+	if err := c.do(ctx, http.MethodGet, agentPath(id), live, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out.Data, nil
@@ -75,7 +79,7 @@ func (c *Client) UpdateBackgroundAgent(ctx context.Context, id string, in Backgr
 	managedBy := ManagedBy
 	in.ManagedBy = &managedBy
 	var out envelope[BackgroundAgent]
-	if err := c.do(ctx, http.MethodPatch, agentPath(id), nil, in, &out); err != nil {
+	if err := c.do(ctx, http.MethodPatch, agentPath(id), live, in, &out); err != nil {
 		return nil, err
 	}
 	return &out.Data, nil

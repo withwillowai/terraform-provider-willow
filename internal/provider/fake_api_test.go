@@ -36,9 +36,18 @@ type fakeWillow struct {
 	settings   map[string]map[string]any // by API path
 	policies   map[string]map[string]any // by id
 	userIDs    map[string]string         // by email
-	// serverPatches holds every MCP server PATCH body, as sent.
-	serverPatches []map[string]any
-	srv           *httptest.Server
+	// serverPatches and guardPatches hold every PATCH body, as sent.
+	serverPatches  []map[string]any
+	guardPatches   []map[string]any
+	toolkitPatches []map[string]any
+	// agentSecretWrites records the triggers and settings each agent write sent.
+	agentSecretWrites []map[string]any
+	agentCreates      []map[string]any
+	// agentDrafts turns on the Agent Drafts beta.
+	agentDrafts bool
+	// denyToolkitPublish answers 403 to a toolkit status change.
+	denyToolkitPublish bool
+	srv                *httptest.Server
 }
 
 const fakeToken = "wxt_test"
@@ -110,7 +119,7 @@ func (f *fakeWillow) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if rest, ok := strings.CutPrefix(r.URL.Path, "/api/background-agents"); ok {
-		f.agentsRoute(w, r.Method, strings.TrimPrefix(rest, "/"), body)
+		f.agentsRoute(w, r.Method, strings.TrimPrefix(rest, "/"), r.URL.Query().Get("live") == "true", body)
 		return
 	}
 
@@ -606,8 +615,9 @@ func (f *fakeWillow) toolkitsRoute(w http.ResponseWriter, method string, q map[s
 		}
 		writeJSON(w, 200, map[string]any{"data": out, "pagination": map[string]any{"hasMore": false}})
 	case http.MethodPost:
+		description, _ := body["description"].(string)
 		t := map[string]any{
-			"id": newID(), "slug": body["slug"], "name": body["name"], "description": body["description"],
+			"id": newID(), "slug": body["slug"], "name": trimmed(body["name"]), "description": strings.TrimSpace(description),
 			"status": "draft", "integration_tools": body["integration_tools"], "managed_by": body["managed_by"],
 		}
 		wrap(t, "prompts")
@@ -620,9 +630,17 @@ func (f *fakeWillow) toolkitsRoute(w http.ResponseWriter, method string, q map[s
 			errJSON(w, 404, "Toolkit not found")
 			return
 		}
+		f.toolkitPatches = append(f.toolkitPatches, cloneJSON(body))
+		if _, publishing := body["status"]; publishing && f.denyToolkitPublish {
+			errJSON(w, 403, "Missing permission: toolkits:publish")
+			return
+		}
 		for k, v := range body {
 			if k == "prompts" || k == "resources" {
 				continue
+			}
+			if k == "name" || k == "description" {
+				v = trimmed(v)
 			}
 			t[k] = v
 		}
@@ -653,10 +671,13 @@ func (f *fakeWillow) guardsRoute(w http.ResponseWriter, method string, q map[str
 		}
 		writeJSON(w, 200, map[string]any{"data": out, "pagination": map[string]any{"hasMore": false}})
 	case http.MethodPost:
-		g := map[string]any{"id": newID(), "scope": nil, "message": nil}
+		// Like mcp-s-app: a new guard is a draft that blocks at 5 unless the
+		// caller says otherwise.
+		g := map[string]any{"id": newID(), "scope": nil, "message": nil, "status": "draft", "action": "block", "threshold": float64(5), "description": ""}
 		for k, v := range body {
 			g[k] = v
 		}
+		g["name"], g["description"] = trimmed(g["name"]), trimmed(g["description"])
 		numericAsString(g, "threshold")
 		// The real API hydrates checks with fields the caller never sent.
 		if checks, ok := g["checks"].([]any); ok {
@@ -672,14 +693,19 @@ func (f *fakeWillow) guardsRoute(w http.ResponseWriter, method string, q map[str
 			errJSON(w, 404, "Guard not found")
 			return
 		}
+		f.guardPatches = append(f.guardPatches, cloneJSON(body))
 		for k, v := range body {
+			if k == "name" || k == "description" {
+				v = trimmed(v)
+			}
 			g[k] = v
 		}
 		numericAsString(g, "threshold")
 		writeJSON(w, 200, map[string]any{"data": g})
 	case http.MethodDelete:
 		if _, ok := f.guards[id]; !ok {
-			errJSON(w, 404, "Guard not found")
+			// Like mcp-s-app: deleting a missing guard is a 400.
+			errJSON(w, 400, "Failed to delete guard")
 			return
 		}
 		delete(f.guards, id)
@@ -782,16 +808,68 @@ func (f *fakeWillow) gatewaysRoute(w http.ResponseWriter, method, rest string, b
 
 // agentsRoute mimics /api/background-agents: the secret is returned only on
 // create, triggers come back with fields the caller never sent, settings
-// merge, and each capabilities list sent replaces the stored one.
-func (f *fakeWillow) agentsRoute(w http.ResponseWriter, method, rest string, body map[string]any) {
+// merge, and each capabilities list sent replaces the stored one. Webhook and
+// output destination secrets are write-only. With agentDrafts on, an edit
+// to an agent without ?live=true goes to its draft, which reads show.
+func (f *fakeWillow) agentsRoute(w http.ResponseWriter, method, rest string, live bool, body map[string]any) {
 	public := func(a map[string]any) map[string]any {
-		out := map[string]any{}
-		for k, v := range a {
-			if k != "secret" {
-				out[k] = v
+		view := a
+		if d, _ := a["draft"].(map[string]any); d != nil && !live {
+			view = cloneJSON(a)
+			for k, v := range d {
+				view[k] = v
+			}
+		}
+		out := cloneJSON(view)
+		delete(out, "secret")
+		delete(out, "draft")
+		if ts, ok := out["triggers"].([]any); ok {
+			for _, t := range ts {
+				if wh, _ := t.(map[string]any)["webhook"].(map[string]any); wh != nil {
+					_, has := wh["secret"]
+					delete(wh, "secret")
+					wh["has_secret"] = has
+				}
+			}
+		}
+		if st, _ := out["settings"].(map[string]any); st != nil {
+			if ds, ok := st["output_destinations"].([]any); ok {
+				for _, d := range ds {
+					dm := d.(map[string]any)
+					_, has := dm["secret"]
+					delete(dm, "secret")
+					dm["has_secret"] = has
+				}
 			}
 		}
 		return out
+	}
+	keepSecrets := func(a map[string]any) {
+		for _, k := range []string{"triggers", "settings"} {
+			if v, ok := body[k]; ok {
+				f.agentSecretWrites = append(f.agentSecretWrites, cloneJSON(map[string]any{k: v}))
+			}
+		}
+		prior := map[string]any{}
+		if ts, ok := a["triggers"].([]any); ok {
+			for _, t := range ts {
+				tm := t.(map[string]any)
+				if wh, _ := tm["webhook"].(map[string]any); wh != nil && wh["secret"] != nil {
+					prior[fmt.Sprint("trigger:", tm["id"])] = wh["secret"]
+				}
+			}
+		}
+		if ts, ok := body["triggers"].([]any); ok {
+			for _, t := range ts {
+				tm := t.(map[string]any)
+				if wh, _ := tm["webhook"].(map[string]any); wh != nil {
+					delete(wh, "has_secret")
+					if wh["secret"] == nil && prior[fmt.Sprint("trigger:", tm["id"])] != nil {
+						wh["secret"] = prior[fmt.Sprint("trigger:", tm["id"])]
+					}
+				}
+			}
+		}
 	}
 	hydrate := func(a map[string]any) {
 		if ts, ok := a["triggers"].([]any); ok {
@@ -845,6 +923,8 @@ func (f *fakeWillow) agentsRoute(w http.ResponseWriter, method, rest string, bod
 			"capabilities": map[string]any{"tools": []any{}, "skills": []any{}, "rules": []any{}},
 			"settings":     map[string]any{"memory": map[string]any{"enabled": false}},
 		}
+		f.agentCreates = append(f.agentCreates, cloneJSON(body))
+		keepSecrets(a)
 		merge(a)
 		f.agents[a["id"].(string)] = a
 		out := public(a)
@@ -863,6 +943,21 @@ func (f *fakeWillow) agentsRoute(w http.ResponseWriter, method, rest string, bod
 	case http.MethodPatch:
 		if s, _ := body["slug"].(string); s != "" && s != a["slug"] {
 			errJSON(w, 400, "slug can't be changed")
+			return
+		}
+		keepSecrets(a)
+		if f.agentDrafts && !live {
+			draft, _ := a["draft"].(map[string]any)
+			if draft == nil {
+				draft = map[string]any{}
+				a["draft"] = draft
+			}
+			for k, v := range body {
+				if k != "managed_by" {
+					draft[k] = v
+				}
+			}
+			writeJSON(w, 200, map[string]any{"data": public(a)})
 			return
 		}
 		merge(a)
