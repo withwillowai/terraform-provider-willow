@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/withwillowai/terraform-provider-willow/internal/client"
 )
@@ -45,6 +46,10 @@ type fakeWillow struct {
 	agentCreates      []map[string]any
 	// agentDrafts turns on the Agent Drafts beta.
 	agentDrafts bool
+	// agentIgnoresLive is a Willow from before ?live=true.
+	agentIgnoresLive bool
+	// agentRunsOnWrite runs each trigger right before every agent write.
+	agentRunsOnWrite bool
 	// denyToolkitPublish answers 403 to a toolkit status change.
 	denyToolkitPublish bool
 	srv                *httptest.Server
@@ -812,17 +817,25 @@ func (f *fakeWillow) gatewaysRoute(w http.ResponseWriter, method, rest string, b
 // output destination secrets are write-only. With agentDrafts on, an edit
 // to an agent without ?live=true goes to its draft, which reads show.
 func (f *fakeWillow) agentsRoute(w http.ResponseWriter, method, rest string, live bool, body map[string]any) {
+	live = live && !f.agentIgnoresLive
 	public := func(a map[string]any) map[string]any {
 		view := a
+		var draftInfo map[string]any
 		if d, _ := a["draft"].(map[string]any); d != nil && !live {
 			view = cloneJSON(a)
+			var changed []any
 			for k, v := range d {
 				view[k] = v
+				changed = append(changed, k)
 			}
+			draftInfo = map[string]any{"changed_keys": changed}
 		}
 		out := cloneJSON(view)
 		delete(out, "secret")
 		delete(out, "draft")
+		if draftInfo != nil {
+			out["draft"] = draftInfo
+		}
 		if ts, ok := out["triggers"].([]any); ok {
 			for _, t := range ts {
 				if wh, _ := t.(map[string]any)["webhook"].(map[string]any); wh != nil {
@@ -944,6 +957,13 @@ func (f *fakeWillow) agentsRoute(w http.ResponseWriter, method, rest string, liv
 		if s, _ := body["slug"].(string); s != "" && s != a["slug"] {
 			errJSON(w, 400, "slug can't be changed")
 			return
+		}
+		if f.agentRunsOnWrite {
+			if ts, ok := a["triggers"].([]any); ok {
+				for _, t := range ts {
+					t.(map[string]any)["last_run_at"] = time.Now().Format(time.RFC3339Nano)
+				}
+			}
 		}
 		keepSecrets(a)
 		if f.agentDrafts && !live {

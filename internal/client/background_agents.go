@@ -23,6 +23,14 @@ type BackgroundAgent struct {
 	Settings         json.RawMessage `json:"settings"`
 	// Secret is the agent's API secret, returned only on create.
 	Secret string `json:"secret"`
+	// Draft is set when the response shows the agent's Agent Drafts draft
+	// instead of the deployed agent, as a Willow that ignores live does.
+	Draft json.RawMessage `json:"draft,omitempty"`
+}
+
+// ShowsDraft reports whether a carries the agent's unpublished draft.
+func (a *BackgroundAgent) ShowsDraft() bool {
+	return len(a.Draft) > 0 && string(a.Draft) != "null"
 }
 
 type BackgroundAgentInput struct {

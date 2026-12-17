@@ -154,6 +154,80 @@ func TestAccBackgroundAgentWriteOnlySecrets(t *testing.T) {
 	})
 }
 
+// A trigger or output destination the apply adds has no stored secret to
+// keep, so its secret is sent without a new version.
+func TestAccBackgroundAgentSendsSecretsOfNewWebhooks(t *testing.T) {
+	f := newFakeWillow(t)
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: protoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: agentServer(f, `description = "no webhooks yet"`)},
+			{
+				Config: agentServer(f, webhookTrigger+`
+  webhook_secrets_wo = {
+    "trigger:issues"         = "hook-new"
+    "output_destination:ops" = "dest-new"
+  }
+`),
+				Check: storedAgent(f, func(a map[string]any) error {
+					wh := a["triggers"].([]any)[0].(map[string]any)["webhook"].(map[string]any)
+					dest := a["settings"].(map[string]any)["output_destinations"].([]any)[0].(map[string]any)
+					if wh["secret"] != "hook-new" || dest["secret"] != "dest-new" {
+						return fmt.Errorf("stored webhook = %v, destination = %v", wh, dest)
+					}
+					return nil
+				}),
+			},
+		},
+	})
+}
+
+// A scheduled run between plan and apply changes the triggers the apply
+// doesn't send; the apply still succeeds and the next plan is empty.
+func TestAccBackgroundAgentScheduledRunDuringApply(t *testing.T) {
+	f := newFakeWillow(t)
+	f.agentRunsOnWrite = true
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: protoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: agentServer(f, `description = "v1"`)},
+			{
+				// Triggers added in the dashboard, which has already run them.
+				PreConfig: func() {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					for _, a := range f.agents {
+						a["triggers"] = []any{map[string]any{
+							"id": "daily", "type": "scheduled", "enabled": true,
+							"last_run_at": "2026-12-01T09:00:00Z",
+						}}
+					}
+				},
+				Config: agentServer(f, `description = "v2"`),
+			},
+			{Config: agentServer(f, `description = "v2"`), PlanOnly: true},
+		},
+	})
+}
+
+// A Willow from before ?live=true saves the edit as a draft; the apply says so
+// instead of reporting a change that didn't happen.
+func TestAccBackgroundAgentOldWillowDraftsEdit(t *testing.T) {
+	f := newFakeWillow(t)
+	f.agentDrafts = true
+	f.agentIgnoresLive = true
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: protoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: agentServer(f, `description = "v1"`)},
+			{
+				Config:      agentServer(f, `description = "v2"`),
+				ExpectError: regexpMust(`saved the edit as an unpublished draft`),
+			},
+		},
+	})
+}
+
 func TestAccBackgroundAgentRefusesPlaintextSecrets(t *testing.T) {
 	f := newFakeWillow(t)
 	resource.UnitTest(t, resource.TestCase{

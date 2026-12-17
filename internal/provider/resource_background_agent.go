@@ -120,7 +120,8 @@ func (r *backgroundAgentResource) Schema(_ context.Context, _ resource.SchemaReq
 				ElementType: types.StringType, Optional: true, Sensitive: true, WriteOnly: true,
 				Description: "Signing secrets, never stored in plan or state (Terraform 1.11 or later). Keys are " +
 					"\"trigger:<trigger id>\" for a webhook trigger and \"output_destination:<destination id>\" for an output destination. " +
-					"Sent on create and whenever webhook_secrets_wo_version changes; Willow keeps a stored secret otherwise.",
+					"Sent on create, for a trigger or output destination the apply adds, and whenever webhook_secrets_wo_version changes; " +
+					"Willow keeps a stored secret otherwise, so bump the version to rotate one.",
 			},
 			"webhook_secrets_wo_version": schema.Int64Attribute{
 				Optional:    true,
@@ -330,6 +331,74 @@ func syncKeptJSON(current jsontypes.Normalized, remote json.RawMessage) jsontype
 	return syncJSON(current, remote)
 }
 
+// withoutLastRun drops what Willow writes into a trigger each time it runs.
+func withoutLastRun(raw json.RawMessage) json.RawMessage {
+	var triggers []map[string]json.RawMessage
+	if json.Unmarshal(raw, &triggers) != nil || triggers == nil {
+		return raw
+	}
+	for _, t := range triggers {
+		delete(t, "last_run_at")
+	}
+	out, err := json.Marshal(triggers)
+	if err != nil {
+		return raw
+	}
+	return out
+}
+
+// keepUnsent gives each attribute the update didn't send its planned value:
+// Willow may have changed it since the plan, and the next refresh reads that.
+func keepUnsent(m *backgroundAgentModel, planned, prior backgroundAgentModel) {
+	keep := func(dst *types.String, p, s types.String) {
+		if isKnown(p) && p.Equal(s) {
+			*dst = p
+		}
+	}
+	keepJSON := func(dst *jsontypes.Normalized, p, s jsontypes.Normalized) {
+		if isKnown(p) && p.Equal(s) {
+			*dst = p
+		}
+	}
+	keep(&m.Description, planned.Description, prior.Description)
+	keep(&m.ShortDescription, planned.ShortDescription, prior.ShortDescription)
+	keep(&m.Icon, planned.Icon, prior.Icon)
+	keep(&m.Status, planned.Status, prior.Status)
+	keep(&m.Platform, planned.Platform, prior.Platform)
+	keepJSON(&m.PlatformConfig, planned.PlatformConfig, prior.PlatformConfig)
+	keepJSON(&m.Capabilities, planned.Capabilities, prior.Capabilities)
+	keepJSON(&m.Triggers, planned.Triggers, prior.Triggers)
+	keepJSON(&m.Settings, planned.Settings, prior.Settings)
+	if isKnown(planned.OwnerIDs) && planned.OwnerIDs.Equal(prior.OwnerIDs) {
+		m.OwnerIDs = planned.OwnerIDs
+	}
+}
+
+// secretIDs returns the webhook_secrets_wo keys of the triggers and output
+// destinations m has.
+func secretIDs(m backgroundAgentModel) map[string]bool {
+	ids := map[string]bool{}
+	var triggers []map[string]any
+	if isKnown(m.Triggers) && json.Unmarshal([]byte(m.Triggers.ValueString()), &triggers) == nil {
+		for _, t := range triggers {
+			ids[fmt.Sprint(triggerSecretPrefix, t["id"])] = true
+		}
+	}
+	var settings struct {
+		Destinations []map[string]any `json:"output_destinations"`
+	}
+	if isKnown(m.Settings) && json.Unmarshal([]byte(m.Settings.ValueString()), &settings) == nil {
+		for _, d := range settings.Destinations {
+			ids[fmt.Sprint(destinationSecretPrefix, d["id"])] = true
+		}
+	}
+	return ids
+}
+
+const draftedByOldWillow = "This Willow version doesn't support Terraform edits of an agent with the Agent Drafts beta on, " +
+	"so it saved the edit as an unpublished draft. Publish the draft in the dashboard, " +
+	"or update Willow and apply again."
+
 func (r *backgroundAgentResource) apply(ctx context.Context, a *client.BackgroundAgent, m *backgroundAgentModel) bool {
 	m.ID = types.StringValue(a.ID)
 	m.Slug = types.StringValue(a.Slug)
@@ -346,7 +415,7 @@ func (r *backgroundAgentResource) apply(ctx context.Context, a *client.Backgroun
 	m.OwnerIDs = owners
 	m.PlatformConfig = syncKeptJSON(m.PlatformConfig, a.PlatformConfig)
 	m.Capabilities = syncKeptJSON(m.Capabilities, a.Capabilities)
-	m.Triggers = syncKeptJSON(m.Triggers, a.Triggers)
+	m.Triggers = syncKeptJSON(m.Triggers, withoutLastRun(a.Triggers))
 	m.Settings = syncKeptJSON(m.Settings, a.Settings)
 	m.WebhookSecretsWO = types.MapNull(types.StringType)
 	return true
@@ -385,6 +454,9 @@ func (r *backgroundAgentResource) Create(ctx context.Context, req resource.Creat
 	agent := created
 	if follow.Status != "" && (follow.Status != created.Status || follow.Triggers != nil) {
 		agent, err = r.client.UpdateBackgroundAgent(ctx, created.ID, follow)
+		if err == nil && agent.ShowsDraft() {
+			err = fmt.Errorf("%s", draftedByOldWillow)
+		}
 		if err != nil {
 			// A failed create is replaced on the next apply, so take the
 			// agent back and let that apply create it again.
@@ -423,6 +495,11 @@ func (r *backgroundAgentResource) Read(ctx context.Context, req resource.ReadReq
 		resp.Diagnostics.AddError("Reading background agent failed", err.Error())
 		return
 	}
+	if agent.ShowsDraft() {
+		resp.Diagnostics.AddWarning("Background agent read shows its draft",
+			"This Willow version shows the agent's unpublished Agent Drafts draft instead of the deployed agent, "+
+				"so Terraform compares the configuration with the draft. Update Willow to compare it with the deployed agent.")
+	}
 	if !r.apply(ctx, agent, &state) {
 		resp.Diagnostics.AddError("Reading background agent failed", "owner_ids could not be read")
 		return
@@ -437,12 +514,22 @@ func (r *backgroundAgentResource) Update(ctx context.Context, req resource.Updat
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	in, err := r.toInput(ctx, plan, &state)
-	if err == nil && !plan.WebhookSecretsVersion.Equal(state.WebhookSecretsVersion) {
-		secrets := secretsOf(ctx, req.Config, &resp.Diagnostics)
-		if resp.Diagnostics.HasError() {
-			return
+	secrets := secretsOf(ctx, req.Config, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	// Without a new version only the secrets of new triggers and output
+	// destinations are sent: they have no stored secret to keep.
+	if plan.WebhookSecretsVersion.Equal(state.WebhookSecretsVersion) {
+		known := secretIDs(state)
+		for key := range secrets {
+			if known[key] {
+				delete(secrets, key)
+			}
 		}
+	}
+	in, err := r.toInput(ctx, plan, &state)
+	if err == nil {
 		err = withSecrets(&in, plan, secrets)
 	}
 	if err != nil {
@@ -454,11 +541,17 @@ func (r *backgroundAgentResource) Update(ctx context.Context, req resource.Updat
 		resp.Diagnostics.AddError("Updating background agent failed", err.Error())
 		return
 	}
+	if agent.ShowsDraft() {
+		resp.Diagnostics.AddError("Background agent edit saved as a draft", draftedByOldWillow)
+		return
+	}
+	planned := plan
 	plan.Secret = state.Secret
 	if !r.apply(ctx, agent, &plan) {
 		resp.Diagnostics.AddError("Reading background agent failed", "owner_ids could not be read")
 		return
 	}
+	keepUnsent(&plan, planned, state)
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
