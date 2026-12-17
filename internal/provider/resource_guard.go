@@ -65,7 +65,9 @@ func (r *guardResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 				Required:   true,
 				Description: "JSON array of checks: { id, name, type = builtin | regex | jsonata | llm, certainty, config, disabled }. " +
 					"See the Guards API reference for each type's config. A setting Willow returns that the configuration leaves out, " +
-					"such as a check disabled or an ignore_pattern added in the dashboard, shows as a change.",
+					"such as a check disabled or an ignore_pattern added in the dashboard, shows as a change. " +
+					"On a built-in guard, the first apply that writes checks stops Willow's catalog updates to them: " +
+					"a new or updated default check then reaches the guard only through this list.",
 			},
 			"threshold": schema.Float64Attribute{
 				Optional: true, Computed: true,
