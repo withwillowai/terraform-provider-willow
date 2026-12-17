@@ -17,10 +17,10 @@ import (
 
 var queryValueRE = regexp.MustCompile(`([?&][\w-]+=)[^&"]+`)
 
-// fakeWillow mimics the Admin API behaviour the provider relies on: secret
-// header and setting values come back as hints, URL query values in mcp_proxy
-// come back redacted, toolkits are created as drafts, a published MCP
-// server can't be deleted, and slug_conflict=error answers 409.
+// fakeWillow mimics the Admin API behaviour the provider relies on: header
+// values come back masked, URL query values in mcp_proxy come back redacted,
+// names and descriptions are trimmed, toolkits are created as drafts, a
+// published MCP server can't be deleted, and slug_conflict=error answers 409.
 type fakeWillow struct {
 	mu       sync.Mutex
 	servers  map[string]map[string]any // by slug
@@ -36,7 +36,9 @@ type fakeWillow struct {
 	settings   map[string]map[string]any // by API path
 	policies   map[string]map[string]any // by id
 	userIDs    map[string]string         // by email
-	srv        *httptest.Server
+	// serverPatches holds every MCP server PATCH body, as sent.
+	serverPatches []map[string]any
+	srv           *httptest.Server
 }
 
 const fakeToken = "wxt_test"
@@ -148,27 +150,26 @@ func (f *fakeWillow) mcpServers(w http.ResponseWriter, method, slug string, body
 			out[k] = v
 		}
 		if rs, ok := s["request_settings"].(map[string]any); ok {
+			// Like mcp-s-app: every header value is masked, and only the
+			// fields the public API knows are returned.
 			masked := map[string]any{}
-			for k, v := range rs {
-				masked[k] = v
+			for _, k := range []string{"baseUrl", "settings", "proxySettings", "timeoutMs", "maxResponseChars"} {
+				if v, ok := rs[k]; ok {
+					masked[k] = v
+				}
 			}
+			mh := []any{}
 			if hs, ok := rs["headers"].([]any); ok {
-				mh := []any{}
 				for _, h := range hs {
 					hm := h.(map[string]any)
-					mh = append(mh, map[string]any{"key": hm["key"], "value": client.SecretHint(hm["value"].(string))})
+					mh = append(mh, map[string]any{"key": hm["key"], "value": client.MaskedHeaderValue})
 				}
-				masked["headers"] = mh
 			}
-			if ss, ok := rs["settings"].(map[string]any); ok {
-				ms := map[string]any{}
-				for k, v := range ss {
-					ms[k] = client.SecretHint(v.(string))
-				}
-				masked["settings"] = ms
-			}
+			masked["headers"] = mh
 			out["request_settings"] = masked
 		}
+		delete(out, "draft")
+		out["draft_pending"] = s["status"] == "active" && s["draft"] != nil
 		if p, ok := s["mcp_proxy"].(string); ok {
 			out["mcp_proxy"] = queryValueRE.ReplaceAllString(p, "${1}"+client.RedactedValue)
 		}
@@ -192,10 +193,27 @@ func (f *fakeWillow) mcpServers(w http.ResponseWriter, method, slug string, body
 		if status == "" {
 			status = "active"
 		}
+		// Like mcp-s-app: the request settings left out get defaults.
+		rs, _ := body["request_settings"].(map[string]any)
+		if rs == nil {
+			rs = map[string]any{}
+		}
+		if rs["headers"] == nil {
+			rs["headers"] = []any{}
+		}
+		if rs["settings"] == nil {
+			rs["settings"] = map[string]any{}
+		}
+		if rs["proxySettings"] == nil {
+			rs["proxySettings"] = map[string]any{
+				"autoSyncTools": true, "disablePrompts": false, "disableResources": false, "disableTools": false, "localMcp": false,
+			}
+		}
+		description, _ := body["description"].(string)
 		s := map[string]any{
-			"id": newID(), "slug": slug, "name": body["name"], "description": body["description"],
-			"logo_url": body["logo_url"], "status": status, "mcp_proxy": prettify(body["mcp_proxy"]), "connector_id": client.ProxyConnectorID,
-			"auth_settings": body["auth_settings"], "request_settings": body["request_settings"],
+			"id": newID(), "slug": slug, "name": trimmed(body["name"]), "description": strings.TrimSpace(description),
+			"logo_url": trimmed(body["logo_url"]), "status": status, "mcp_proxy": prettify(body["mcp_proxy"]), "connector_id": client.ProxyConnectorID,
+			"auth_settings": body["auth_settings"], "request_settings": rs,
 			"metadata": body["metadata"], "managed_by": body["managed_by"],
 			"gateway_id": body["gateway_id"], "oauth_on_gateway": body["oauth_on_gateway"] == true,
 		}
@@ -219,10 +237,20 @@ func (f *fakeWillow) mcpServers(w http.ResponseWriter, method, slug string, body
 			errJSON(w, 404, "Integration not found")
 			return
 		}
+		f.serverPatches = append(f.serverPatches, cloneJSON(body))
 		// A published server keeps content edits in its draft unless the
 		// caller publishes them.
 		publish := body["publish"] == true
 		delete(body, "publish")
+		editsDraft := false
+		for _, k := range []string{"name", "description", "logo_url", "mcp_proxy", "request_settings"} {
+			_, sent := body[k]
+			editsDraft = editsDraft || sent
+		}
+		if publish && editsDraft && s["status"] == "active" && s["draft"] != nil {
+			writeJSON(w, 409, map[string]string{"code": "DRAFT_PENDING", "message": "This MCP server has unpublished changes made in the dashboard."})
+			return
+		}
 		// Like mcp-s-app: a published server keeps its gateway, though it may
 		// pin the default it already runs on.
 		effective := func(g any) any {
@@ -247,13 +275,13 @@ func (f *fakeWillow) mcpServers(w http.ResponseWriter, method, slug string, body
 				v = prettify(v)
 			}
 			if k == "request_settings" {
-				v = keepMaskedHeaders(s["request_settings"], v)
+				v = patchRequestSettings(s["request_settings"], v, s["managed_by"] == "terraform" || body["managed_by"] == "terraform")
 			}
-			// Like mcp-s-app: a missing apiKey keeps the stored one.
-			if a, ok := v.(map[string]any); ok && k == "auth_settings" && a["authType"] == "apiKey" && a["apiKey"] == nil {
-				if prev, ok := s["auth_settings"].(map[string]any); ok && prev["authType"] == "apiKey" {
-					a["apiKey"] = prev["apiKey"]
-				}
+			if k == "auth_settings" {
+				v = patchAuthSettings(s["auth_settings"], v)
+			}
+			if k == "name" || k == "description" || k == "logo_url" {
+				v = trimmed(v)
 			}
 			s[k] = v
 		}
@@ -273,30 +301,93 @@ func (f *fakeWillow) mcpServers(w http.ResponseWriter, method, slug string, body
 	}
 }
 
-func keepMaskedHeaders(prev, next any) any {
-	pm, _ := prev.(map[string]any)
-	nm, _ := next.(map[string]any)
-	if pm == nil || nm == nil {
-		return next
+// patchRequestSettings mirrors mcp-s-app's applyRequestSettingsPatch: a
+// Terraform-managed server has the fields the public API expresses replaced
+// and keeps the rest; headers left out are kept, and a header sent back
+// masked keeps its stored value.
+func patchRequestSettings(prev, next any, replace bool) any {
+	stored, _ := prev.(map[string]any)
+	sent, _ := next.(map[string]any)
+	if sent == nil {
+		return prev
 	}
-	stored := map[string]any{}
-	if hs, ok := pm["headers"].([]any); ok {
-		for _, h := range hs {
-			hm := h.(map[string]any)
-			stored[hm["key"].(string)] = hm["value"]
+	out := map[string]any{}
+	expressed := map[string]bool{"baseUrl": true, "settings": true, "timeoutMs": true, "maxResponseChars": true, "proxySettings": true}
+	for k, v := range stored {
+		if !replace || !expressed[k] {
+			out[k] = v
 		}
 	}
-	if hs, ok := nm["headers"].([]any); ok {
-		for _, h := range hs {
-			hm := h.(map[string]any)
-			if hv, _ := hm["value"].(string); client.IsSecretHint(hv) {
-				if v, ok := stored[hm["key"].(string)].(string); ok && client.SecretHint(v) == hv {
-					hm["value"] = v
-				}
+	for k, v := range sent {
+		if k == "headers" || k == "proxySettings" {
+			continue
+		}
+		out[k] = v
+	}
+	if ps, ok := sent["proxySettings"].(map[string]any); ok {
+		merged := map[string]any{}
+		storedPS, _ := stored["proxySettings"].(map[string]any)
+		for k, v := range storedPS {
+			if !replace || !map[string]bool{"disableTools": true, "disableResources": true, "disablePrompts": true, "autoSyncTools": true, "localMcp": true}[k] {
+				merged[k] = v
 			}
 		}
+		for k, v := range ps {
+			merged[k] = v
+		}
+		out["proxySettings"] = merged
 	}
-	return next
+	storedHeaders := map[string]any{}
+	if hs, ok := stored["headers"].([]any); ok {
+		for _, h := range hs {
+			hm := h.(map[string]any)
+			storedHeaders[hm["key"].(string)] = hm["value"]
+		}
+	}
+	if hs, ok := sent["headers"].([]any); ok {
+		for _, h := range hs {
+			hm := h.(map[string]any)
+			if v, ok := storedHeaders[hm["key"].(string)]; ok && hm["value"] == client.MaskedHeaderValue {
+				hm["value"] = v
+			}
+		}
+		out["headers"] = hs
+	} else {
+		out["headers"] = stored["headers"]
+	}
+	return out
+}
+
+// patchAuthSettings mirrors mcp-s-app: the same auth type keeps the stored
+// fields the caller left out, a new type replaces them all.
+func patchAuthSettings(prev, next any) any {
+	stored, _ := prev.(map[string]any)
+	sent, _ := next.(map[string]any)
+	if sent == nil || stored == nil || stored["authType"] != sent["authType"] {
+		return next
+	}
+	out := map[string]any{}
+	for k, v := range stored {
+		out[k] = v
+	}
+	for k, v := range sent {
+		out[k] = v
+	}
+	return out
+}
+
+func trimmed(v any) any {
+	if s, ok := v.(string); ok {
+		return strings.TrimSpace(s)
+	}
+	return v
+}
+
+func cloneJSON(v map[string]any) map[string]any {
+	b, _ := json.Marshal(v)
+	var out map[string]any
+	_ = json.Unmarshal(b, &out)
+	return out
 }
 
 func prettify(v any) any {

@@ -11,10 +11,14 @@ import (
 // RedactedValue replaces a credential inside the mcp_proxy the API returns.
 const RedactedValue = "[redacted]"
 
+// MaskedHeaderValue is what the API returns for every header value. Sent
+// back, it keeps the stored value.
+const MaskedHeaderValue = "********"
+
 const secretHintMask = "••••••••"
 
-// SecretHint is what the API returns instead of a secret header or setting:
-// the mask, plus the last 4 characters of a secret of 16 or more.
+// SecretHint is what older API versions return instead of a secret header or
+// setting: the mask, plus the last 4 characters of a secret of 16 or more.
 func SecretHint(secret string) string {
 	r := []rune(strings.TrimSpace(secret))
 	if len(r) >= 16 {
@@ -32,31 +36,34 @@ type Header struct {
 	Value string `json:"value"`
 }
 
+// ProxySettings fields left nil are not sent; read back, nil is the default.
 type ProxySettings struct {
-	DisableTools     bool `json:"disableTools"`
-	DisableResources bool `json:"disableResources"`
-	DisablePrompts   bool `json:"disablePrompts"`
-	AutoSyncTools    bool `json:"autoSyncTools"`
-	LocalMcp         bool `json:"localMcp"`
+	DisableTools     *bool `json:"disableTools,omitempty"`
+	DisableResources *bool `json:"disableResources,omitempty"`
+	DisablePrompts   *bool `json:"disablePrompts,omitempty"`
+	AutoSyncTools    *bool `json:"autoSyncTools,omitempty"`
+	LocalMcp         *bool `json:"localMcp,omitempty"`
 }
 
 type RequestSettings struct {
-	Headers          []Header          `json:"headers"`
-	BaseURL          *string           `json:"baseUrl,omitempty"`
-	Settings         map[string]string `json:"settings,omitempty"`
-	ProxySettings    *ProxySettings    `json:"proxySettings,omitempty"`
-	TimeoutMs        *int64            `json:"timeoutMs,omitempty"`
-	MaxResponseChars *int64            `json:"maxResponseChars,omitempty"`
+	// Nil is not sent, so Willow keeps the stored headers; empty clears them.
+	Headers          *[]Header          `json:"headers,omitempty"`
+	BaseURL          *string            `json:"baseUrl,omitempty"`
+	Settings         *map[string]string `json:"settings,omitempty"`
+	ProxySettings    *ProxySettings     `json:"proxySettings,omitempty"`
+	TimeoutMs        *int64             `json:"timeoutMs,omitempty"`
+	MaxResponseChars *int64             `json:"maxResponseChars,omitempty"`
 }
 
 type AuthSettings struct {
-	AuthType      string          `json:"authType"`
-	ClientID      *string         `json:"clientId,omitempty"`
-	AuthURL       *string         `json:"authUrl,omitempty"`
-	TokenURL      *string         `json:"tokenUrl,omitempty"`
-	HowtoMarkdown *string         `json:"howtoMarkdown,omitempty"`
-	Scopes        []string        `json:"scopes,omitempty"`
-	Client        json.RawMessage `json:"client,omitempty"`
+	AuthType      string  `json:"authType"`
+	ClientID      *string `json:"clientId,omitempty"`
+	AuthURL       *string `json:"authUrl,omitempty"`
+	TokenURL      *string `json:"tokenUrl,omitempty"`
+	HowtoMarkdown *string `json:"howtoMarkdown,omitempty"`
+	// Nil is not sent, so Willow keeps the stored scopes; empty clears them.
+	Scopes *[]string       `json:"scopes,omitempty"`
+	Client json.RawMessage `json:"client,omitempty"`
 	// A connector's org-shared key (apiKey). Write-only: left out, Willow keeps
 	// the stored one.
 	APIKey              *string `json:"apiKey,omitempty"`
@@ -85,10 +92,12 @@ type McpServer struct {
 	OAuthOnGateway bool    `json:"oauth_on_gateway"`
 }
 
+// McpServerInput is a create, or an update of only the fields it sets: Willow
+// keeps every field an update leaves out.
 type McpServerInput struct {
 	Slug        string  `json:"slug,omitempty"`
-	Name        string  `json:"name"`
-	Description string  `json:"description"`
+	Name        *string `json:"name,omitempty"`
+	Description *string `json:"description,omitempty"`
 	LogoURL     *string `json:"logo_url,omitempty"`
 	Status      string  `json:"status,omitempty"`
 	// A built-in connector such as kubernetes; left out, a custom server.
@@ -134,8 +143,10 @@ func (c *Client) UpdateMcpServer(ctx context.Context, slug string, in McpServerI
 	in.ManagedBy = &managedBy
 	in.Slug = ""
 	in.ConnectorID = ""
-	// A published server keeps edits in a draft until it is published.
-	in.Publish = true
+	// A published server keeps content edits in a draft until it is
+	// published. Willow refuses to publish a draft someone else left pending.
+	in.Publish = in.Name != nil || in.Description != nil || in.LogoURL != nil ||
+		in.McpProxy != "" || in.RequestSettings != nil || in.Metadata != nil
 	return c.do(ctx, http.MethodPatch, "/api/mcp-servers", url.Values{"slug": {slug}}, in, nil)
 }
 

@@ -27,6 +27,7 @@ const fullConfig = `
 resource "willow_mcp_server" "github" {
   slug   = "github"
   name   = "GitHub %[1]s"
+  status = "active"
   config = jsonencode({ url = "https://api.githubcopilot.com/mcp/?api_key=k3y" })
   headers = {
     Authorization = "Bearer secret-1-long-enough"
