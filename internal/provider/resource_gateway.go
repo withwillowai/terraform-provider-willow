@@ -279,15 +279,15 @@ func (r *gatewayResource) ModifyPlan(ctx context.Context, req resource.ModifyPla
 	if req.Plan.Raw.IsNull() || r.client == nil {
 		return
 	}
-	var plan gatewayModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if resp.Diagnostics.HasError() || !plan.Default.ValueBool() {
+	var config gatewayModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if resp.Diagnostics.HasError() || !config.Default.ValueBool() {
 		return
 	}
-	key := plan.ID.ValueString()
-	if !isKnown(plan.ID) {
-		key = fmt.Sprintf("new gateway %s%s", plan.URL.ValueString(), plan.Label.ValueString())
-	}
+	// Keyed by the configuration, not the ID: a replace plans the gateway twice,
+	// once with its ID and once as a new gateway, and both are the same claim.
+	key := fmt.Sprintf("gateway url=%q label=%q tunnel=%v isolated=%v",
+		config.URL.ValueString(), config.Label.ValueString(), config.Tunnel.ValueBool(), config.Isolated.ValueBool())
 	if other := claimDefault(r.client, key); other != "" {
 		resp.Diagnostics.AddAttributeError(path.Root("default"), "Two default gateways",
 			fmt.Sprintf("Another willow_gateway (%s) also sets default = true. An organization has one default run gateway; "+

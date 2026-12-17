@@ -30,6 +30,41 @@ resource "willow_gateway" "b" {
 	})
 }
 
+// A replace plans the default gateway twice; it doesn't clash with itself.
+func TestAccGatewayReplaceDefault(t *testing.T) {
+	f := newFakeWillow(t)
+	gateway := func(attrs string) string {
+		return providerBlock(f) + `
+resource "willow_gateway" "a" {
+  default = true
+  ` + attrs + `
+}
+`
+	}
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: protoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: gateway(`url = "https://a.acme.com"`)},
+			{
+				Config: gateway(`url = "https://a2.acme.com"`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("willow_gateway.a", plancheck.ResourceActionDestroyBeforeCreate),
+					},
+				},
+			},
+			{
+				Config: gateway(`url = "https://a2.acme.com"
+  isolated = true`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction("willow_gateway.a", plancheck.ResourceActionDestroyBeforeCreate)},
+				},
+			},
+			{Config: gateway(`tunnel = true`)},
+		},
+	})
+}
+
 func TestAccGatewayImportWillowHosted(t *testing.T) {
 	f := newFakeWillow(t)
 	resource.UnitTest(t, resource.TestCase{
