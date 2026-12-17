@@ -146,7 +146,7 @@ func (c *Client) UpdateMcpServer(ctx context.Context, slug string, in McpServerI
 	// A published server keeps content edits in a draft until it is
 	// published. Willow refuses to publish a draft someone else left pending.
 	in.Publish = in.Name != nil || in.Description != nil || in.LogoURL != nil ||
-		in.McpProxy != "" || in.RequestSettings != nil || in.Metadata != nil
+		in.McpProxy != "" || in.RequestSettings != nil
 	return c.do(ctx, http.MethodPatch, "/api/mcp-servers", url.Values{"slug": {slug}}, in, nil)
 }
 

@@ -732,7 +732,8 @@ func (r *mcpServerResource) planCreate(ctx context.Context, req resource.ModifyP
 // published instead of coming back as a draft. Terraform plans the create half
 // of a replacement without the prior state, so the server is looked up by
 // slug, and planned again during apply after the old server is deleted, so
-// the status Delete removed is remembered.
+// the status Delete removed is remembered. A server new to its slug is
+// created as a draft, which the plan warns about.
 func (r *mcpServerResource) planReplacedStatus(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) diag.Diagnostics {
 	var diags diag.Diagnostics
 	var status, slug types.String
@@ -745,6 +746,9 @@ func (r *mcpServerResource) planReplacedStatus(ctx context.Context, req resource
 	if !found {
 		server, err := r.client.GetMcpServer(ctx, slug.ValueString())
 		if client.IsNotFound(err) {
+			diags.AddAttributeWarning(path.Root("status"), "The new MCP server is created as a draft",
+				fmt.Sprintf("MCP server %q is created as a draft that users can't reach. "+
+					"Set status = \"active\" to publish it.", slug.ValueString()))
 			return diags
 		}
 		if err != nil {

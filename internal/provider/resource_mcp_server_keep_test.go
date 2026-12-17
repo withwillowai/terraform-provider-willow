@@ -1,11 +1,15 @@
 package provider
 
 import (
+	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
@@ -94,6 +98,76 @@ func TestAccMcpServerCreatesDraft(t *testing.T) {
 				PlanOnly:           true,
 				ExpectNonEmptyPlan: true,
 			},
+		},
+	})
+}
+
+// planWarnings records the summary of every warning the provider plans.
+type planWarnings struct {
+	tfprotov6.ProviderServer
+	mu        sync.Mutex
+	summaries []string
+}
+
+func (p *planWarnings) PlanResourceChange(ctx context.Context, req *tfprotov6.PlanResourceChangeRequest) (*tfprotov6.PlanResourceChangeResponse, error) {
+	resp, err := p.ProviderServer.PlanResourceChange(ctx, req)
+	if resp != nil {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		for _, d := range resp.Diagnostics {
+			if d.Severity == tfprotov6.DiagnosticSeverityWarning {
+				p.summaries = append(p.summaries, d.Summary)
+			}
+		}
+	}
+	return resp, err
+}
+
+// take returns the warnings planned since the last take.
+func (p *planWarnings) take() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := p.summaries
+	p.summaries = nil
+	return out
+}
+
+func warningFactories(w *planWarnings) map[string]func() (tfprotov6.ProviderServer, error) {
+	return map[string]func() (tfprotov6.ProviderServer, error){
+		"willow": func() (tfprotov6.ProviderServer, error) {
+			s, err := protoV6ProviderFactories["willow"]()
+			w.ProviderServer = s
+			return w, err
+		},
+	}
+}
+
+func expectDraftWarning(w *planWarnings, want bool) resource.TestCheckFunc {
+	return func(*terraform.State) error {
+		got := slices.Contains(w.take(), "The new MCP server is created as a draft")
+		if got != want {
+			return fmt.Errorf("draft warning planned = %v, want %v", got, want)
+		}
+		return nil
+	}
+}
+
+// A plan warns that a new server left without status is created as a draft.
+func TestAccMcpServerCreateDraftWarning(t *testing.T) {
+	f := newFakeWillow(t)
+	w := &planWarnings{}
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: warningFactories(w),
+		Steps: []resource.TestStep{
+			{Config: minimalServer(f, "Docs", ""), Check: expectDraftWarning(w, true)},
+			{
+				// A replacement under the same slug keeps its status.
+				Config: minimalServer(f, "Docs", ""),
+				Taint:  []string{"willow_mcp_server.docs"},
+				Check:  expectDraftWarning(w, false),
+			},
+			{Config: minimalServer(f, "Docs", ""), Destroy: true, Check: func(*terraform.State) error { w.take(); return nil }},
+			{Config: minimalServer(f, "Docs", `status = "active"`), Check: expectDraftWarning(w, false)},
 		},
 	})
 }
@@ -461,8 +535,24 @@ func TestAccMcpServerPendingDashboardDraft(t *testing.T) {
 				ExpectError: regexpMust(`unpublished changes`),
 			},
 			{
+				// Metadata applies live, so it doesn't publish the pending draft.
+				Config: minimalServer(f, "Docs", "status = \"active\"\n  metadata = jsonencode({ team = \"docs\" })"),
+				Check: storedServer(f, "docs", func(s map[string]any) error {
+					if p := lastServerPatchLocked(f); p["publish"] == true || p["metadata"] == nil {
+						return fmt.Errorf("metadata edit sent %v", p)
+					}
+					if s["draft"] == nil {
+						return fmt.Errorf("pending draft was published")
+					}
+					if m, _ := s["metadata"].(map[string]any); m["team"] != "docs" {
+						return fmt.Errorf("metadata = %v", s["metadata"])
+					}
+					return nil
+				}),
+			},
+			{
 				// A change that isn't content still applies.
-				Config: minimalServer(f, "Docs", `status = "draft"`),
+				Config: minimalServer(f, "Docs", "status = \"draft\"\n  metadata = jsonencode({ team = \"docs\" })"),
 				Check: storedServer(f, "docs", func(s map[string]any) error {
 					if s["status"] != "draft" {
 						return fmt.Errorf("status = %v", s["status"])

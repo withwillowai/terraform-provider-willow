@@ -264,7 +264,7 @@ func (f *fakeWillow) mcpServers(w http.ResponseWriter, method, slug string, body
 			return
 		}
 		for k, v := range body {
-			live := k == "status" || k == "managed_by" || k == "auth_settings" || k == "gateway_id" || k == "oauth_on_gateway"
+			live := k == "status" || k == "managed_by" || k == "auth_settings" || k == "gateway_id" || k == "oauth_on_gateway" || k == "metadata"
 			if s["status"] == "active" && !publish && !live {
 				continue
 			}
