@@ -18,6 +18,9 @@ import (
 
 var queryValueRE = regexp.MustCompile(`([?&][\w-]+=)[^&"]+`)
 
+// secretSettingRE names the connector settings mcp-s-app returns masked.
+var secretSettingRE = regexp.MustCompile(`(?i)key|token|secret|password|credential|authorization`)
+
 // fakeWillow mimics the Admin API behaviour the provider relies on: header
 // values come back masked, URL query values in mcp_proxy come back redacted,
 // names and descriptions are trimmed, toolkits are created as drafts, a
@@ -57,7 +60,12 @@ type fakeWillow struct {
 	groupGainsServerOnWrite bool
 	// denyToolkitPublish answers 403 to a toolkit status change.
 	denyToolkitPublish bool
-	srv                *httptest.Server
+	// serverNoAutoSyncDefault creates MCP servers without autoSyncTools, as
+	// db-service does for an org without the tool auto-update beta.
+	serverNoAutoSyncDefault bool
+	// failServerDelete answers 500 to an MCP server delete.
+	failServerDelete bool
+	srv              *httptest.Server
 }
 
 const fakeToken = "wxt_test"
@@ -177,6 +185,16 @@ func (f *fakeWillow) mcpServers(w http.ResponseWriter, method, slug string, body
 					masked[k] = v
 				}
 			}
+			if settings, ok := rs["settings"].(map[string]any); ok {
+				ms := map[string]any{}
+				for k, v := range settings {
+					if secretSettingRE.MatchString(k) {
+						v = client.MaskedHeaderValue
+					}
+					ms[k] = v
+				}
+				masked["settings"] = ms
+			}
 			mh := []any{}
 			if hs, ok := rs["headers"].([]any); ok {
 				for _, h := range hs {
@@ -222,6 +240,9 @@ func (f *fakeWillow) mcpServers(w http.ResponseWriter, method, slug string, body
 		}
 		if rs["settings"] == nil {
 			rs["settings"] = map[string]any{}
+		}
+		if rs["proxySettings"] == nil && f.serverNoAutoSyncDefault {
+			rs["proxySettings"] = map[string]any{"disablePrompts": false, "disableResources": false, "disableTools": false, "localMcp": false}
 		}
 		if rs["proxySettings"] == nil {
 			rs["proxySettings"] = map[string]any{
@@ -315,6 +336,10 @@ func (f *fakeWillow) mcpServers(w http.ResponseWriter, method, slug string, body
 			writeJSON(w, 409, map[string]string{"code": "INTEGRATION_PUBLISHED", "error": "Unpublish the MCP server before deleting it"})
 			return
 		}
+		if f.failServerDelete {
+			errJSON(w, 500, "Failed to delete MCP server")
+			return
+		}
 		delete(f.servers, slug)
 		writeJSON(w, 200, map[string]string{"message": "deleted"})
 	}
@@ -342,6 +367,14 @@ func patchRequestSettings(prev, next any, replace bool) any {
 			continue
 		}
 		out[k] = v
+	}
+	if settings, ok := sent["settings"].(map[string]any); ok {
+		storedSettings, _ := stored["settings"].(map[string]any)
+		for k, v := range settings {
+			if sv, ok := storedSettings[k]; ok && v == client.MaskedHeaderValue {
+				settings[k] = sv
+			}
+		}
 	}
 	if ps, ok := sent["proxySettings"].(map[string]any); ok {
 		merged := map[string]any{}

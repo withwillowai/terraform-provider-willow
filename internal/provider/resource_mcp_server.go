@@ -168,11 +168,12 @@ func (r *mcpServerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 				CustomType: jsontypes.NormalizedType{},
 				Optional:   true,
 				Computed:   true,
+				Sensitive:  true,
 				Description: "Required to create a custom server; leave out for a built-in connector server. " +
 					"The MCP server definition as JSON, the same shape as an mcp.json entry " +
 					"(for example jsonencode({ url = \"https://...\" }) or jsonencode({ command = \"npx\", args = [...] })). " +
-					"Willow returns credentials in it (env values, URL query values, secret arguments) redacted, " +
-					"so a credential changed outside Terraform is not detected.",
+					"It can hold credentials (env values, URL query values, secret arguments), so it is sensitive, " +
+					"and an imported server's credentials are kept in state. Prefer {{vault.NAME}} references.",
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"auth": schema.SingleNestedAttribute{
@@ -507,7 +508,7 @@ func (r *mcpServerResource) apply(ctx context.Context, s *client.McpServer, m *m
 	m.DisableTools = types.BoolValue(boolOr(ps.DisableTools, false))
 	m.DisableResources = types.BoolValue(boolOr(ps.DisableResources, false))
 	m.DisablePrompts = types.BoolValue(boolOr(ps.DisablePrompts, false))
-	m.AutoSyncTools = types.BoolValue(boolOr(ps.AutoSyncTools, true))
+	m.AutoSyncTools = types.BoolValue(boolOr(ps.AutoSyncTools, false))
 	m.LocalMcp = types.BoolValue(boolOr(ps.LocalMcp, false))
 	return diags
 }
@@ -656,7 +657,14 @@ func (r *mcpServerResource) Delete(ctx context.Context, req resource.DeleteReque
 		}
 	}
 	if err := r.client.DeleteMcpServer(ctx, slug, server.Status); err != nil && !client.IsNotFound(err) {
-		resp.Diagnostics.AddError("Deleting MCP server failed", err.Error())
+		detail := err.Error()
+		if server.Status == "active" {
+			// The server stays, so it goes back to serving users.
+			if pubErr := r.client.SetMcpServerStatus(ctx, slug, "active"); pubErr != nil {
+				detail += fmt.Sprintf(". The server was unpublished first and publishing it again failed too (%s); it is a draft now", pubErr)
+			}
+		}
+		resp.Diagnostics.AddError("Deleting MCP server failed", detail)
 	}
 }
 
