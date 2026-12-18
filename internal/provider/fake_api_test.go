@@ -50,6 +50,11 @@ type fakeWillow struct {
 	agentIgnoresLive bool
 	// agentRunsOnWrite runs each trigger right before every agent write.
 	agentRunsOnWrite bool
+	// agentsNeedApproval files new agents as requests an approver must move.
+	agentsNeedApproval bool
+	// groupGainsServerOnWrite adds a new MCP server to each group as it is
+	// updated, as auto_assign_mcps does for a server created meanwhile.
+	groupGainsServerOnWrite bool
 	// denyToolkitPublish answers 403 to a toolkit status change.
 	denyToolkitPublish bool
 	srv                *httptest.Server
@@ -515,6 +520,9 @@ func (f *fakeWillow) groupsRoute(w http.ResponseWriter, method string, q map[str
 		}
 		mergeSettings(g)
 		applyMembers(g)
+		if f.groupGainsServerOnWrite {
+			g["integration_ids"] = append(g["integration_ids"].([]any), newID())
+		}
 		writeJSON(w, 200, map[string]any{"data": g})
 	case http.MethodDelete:
 		g := byName(get("name"))
@@ -939,6 +947,9 @@ func (f *fakeWillow) agentsRoute(w http.ResponseWriter, method, rest string, liv
 		f.agentCreates = append(f.agentCreates, cloneJSON(body))
 		keepSecrets(a)
 		merge(a)
+		if f.agentsNeedApproval {
+			a["status"] = "pending_approval"
+		}
 		f.agents[a["id"].(string)] = a
 		out := public(a)
 		out["secret"] = a["secret"]
@@ -964,6 +975,10 @@ func (f *fakeWillow) agentsRoute(w http.ResponseWriter, method, rest string, liv
 					t.(map[string]any)["last_run_at"] = time.Now().Format(time.RFC3339Nano)
 				}
 			}
+		}
+		if st, sent := body["status"]; sent && a["status"] == "pending_approval" && st != "pending_approval" {
+			errJSON(w, 400, fmt.Sprintf("An agent can't move from pending_approval to %v here.", st))
+			return
 		}
 		keepSecrets(a)
 		if f.agentDrafts && !live {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 
 	"github.com/hashicorp/terraform-plugin-framework-jsontypes/jsontypes"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
@@ -150,8 +151,29 @@ func NewSSOResource() resource.Resource {
 						"while type stays the same; set it to null to remove it." + keptWhenLeftOut,
 					PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 				},
-				"enforce_sso": keptBool("Require every admin to sign in with SSO. Needs a type other than default."),
+				"enforce_sso": keptBool("Require every admin to sign in with SSO. Needs a type other than default; " +
+					"type = \"default\" turns it off unless this says otherwise."),
 			},
+		},
+		modifyPlan: func(ctx context.Context, _ *client.Client, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+			var planType, stateType types.String
+			resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("type"), &planType)...)
+			if planType.ValueString() == "default" {
+				// Willow refuses enforcement without an SSO provider.
+				var enforce types.Bool
+				resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("enforce_sso"), &enforce)...)
+				if enforce.IsNull() {
+					resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("enforce_sso"), types.BoolValue(false))...)
+				}
+			}
+			if req.State.Raw.IsNull() {
+				return
+			}
+			resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("type"), &stateType)...)
+			if !planType.Equal(stateType) {
+				// Another provider's settings don't carry over.
+				unknownWhereUnset(ctx, req, resp, map[string]attr.Value{"oauth_config": jsontypes.NewNormalizedUnknown()})
+			}
 		},
 		put: func(ctx context.Context, c *client.Client, plan, _ *ssoModel) diag.Diagnostics {
 			// The API replaces the whole setting and turns enforcement off
@@ -251,12 +273,12 @@ func NewAIProviderResource() resource.Resource {
 						"Terraform isn't detected, only a removed one. Removing the attribute removes the stored key.",
 				},
 				"api_key_set": apiKeySetAttribute(),
-				"base_url":    keptString("Endpoint for a custom or proxied provider." + aiTypeResets),
-				"fast_model":  keptString("Model for quick tasks." + aiTypeResets),
-				"long_model":  keptString("Model for longer, harder tasks." + aiTypeResets),
+				"base_url":    aiKeptString("Endpoint for a custom or proxied provider."),
+				"fast_model":  aiKeptString("Model for quick tasks."),
+				"long_model":  aiKeptString("Model for longer, harder tasks."),
 				"temperature": keptFloat64("Sampling temperature." + aiTypeResets),
-				"max_tokens":  keptInt64("Maximum tokens per answer." + aiTypeResets),
-				"stream":      keptBool("Stream answers." + aiTypeResets),
+				"max_tokens":  aiKeptInt64("Maximum tokens per answer."),
+				"stream":      aiKeptBool("Stream answers."),
 			},
 		},
 		modifyPlan: func(ctx context.Context, _ *client.Client, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
@@ -560,6 +582,26 @@ func (apiKeySetModifier) PlanModifyBool(ctx context.Context, req planmodifier.Bo
 
 const aiTypeResets = " Left out, Willow keeps its current value while type stays the same; a new type starts from Willow's default."
 
+// aiKeptString, aiKeptInt64 and aiKeptBool are kept attributes of
+// willow_ai_provider, described with aiTypeResets in place of keptWhenLeftOut.
+func aiKeptString(description string) schema.StringAttribute {
+	a := keptString("")
+	a.Description = description + aiTypeResets
+	return a
+}
+
+func aiKeptInt64(description string) schema.Int64Attribute {
+	a := keptInt64("")
+	a.Description = description + aiTypeResets
+	return a
+}
+
+func aiKeptBool(description string) schema.BoolAttribute {
+	a := keptBool("")
+	a.Description = description + aiTypeResets
+	return a
+}
+
 func keptFloat64(description string) schema.Float64Attribute {
 	return schema.Float64Attribute{
 		Optional: true, Computed: true,
@@ -606,6 +648,10 @@ func unknownWhereUnset(ctx context.Context, req resource.ModifyPlanRequest, resp
 			var v types.Bool
 			resp.Diagnostics.Append(req.Config.GetAttribute(ctx, p, &v)...)
 			configured = v
+		case jsontypes.Normalized:
+			var v jsontypes.Normalized
+			resp.Diagnostics.Append(req.Config.GetAttribute(ctx, p, &v)...)
+			configured = v
 		}
 		if configured != nil && configured.IsNull() {
 			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, p, unknown)...)
@@ -638,10 +684,69 @@ func mergeJSONObject(stored, config json.RawMessage) (json.RawMessage, error) {
 	return json.Marshal(out)
 }
 
+// transportDestinationKeys name where a transport sends logs, as the API
+// matches a stored transport when it restores secrets.
+var transportDestinationKeys = []string{
+	"provider", "url", "endpoint", "host", "domain", "bucket", "region", "issuer", "tenantId",
+	"tokenEndpoint", "tokenUrl", "clientId", "appId", "installationId", "workspace", "customerId",
+	"base_url", "webhook_url", "projectId", "instanceId",
+}
+
+// storedTransport returns the stored transport t is: the only unused one of
+// its type sending to the destination t names, or, when t names none, the
+// only unused one of its type. With onlyOfType, t and one stored transport
+// are the only ones of their type, so t is that one with a new destination.
+// Otherwise -1 for a new transport. Fields such as anonymous or index must
+// never come from another destination, so a match that isn't unique is an
+// error.
+func storedTransport(t map[string]any, have []map[string]any, used map[int]bool, onlyOfType bool) (int, error) {
+	var sameType, sameDestination []int
+	for i, s := range have {
+		if used[i] || s["type"] != t["type"] {
+			continue
+		}
+		sameType = append(sameType, i)
+		named, matches := false, true
+		for _, k := range transportDestinationKeys {
+			tv, tSet := t[k]
+			if !tSet || tv == nil {
+				continue
+			}
+			named = true
+			if !reflect.DeepEqual(s[k], tv) {
+				matches = false
+			}
+		}
+		if named && matches {
+			sameDestination = append(sameDestination, i)
+		}
+	}
+	if !namesDestination(t) || (len(sameDestination) == 0 && onlyOfType && len(sameType) == 1) {
+		sameDestination = sameType
+	}
+	switch len(sameDestination) {
+	case 0:
+		return -1, nil
+	case 1:
+		return sameDestination[0], nil
+	}
+	return -1, fmt.Errorf("%d stored %v providers match it; set the fields that tell them apart, such as url or host",
+		len(sameDestination), t["type"])
+}
+
+func namesDestination(t map[string]any) bool {
+	for _, k := range transportDestinationKeys {
+		if v, set := t[k]; set && v != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // keepTransportFields adds to each configured transport the stored fields it
-// leaves out, taken from the stored transport of the same type at the same
-// position. Stored secrets come back as hints, which the API swaps for the
-// secret. A null field is sent as left out.
+// leaves out, taken from the stored transport with the same destination.
+// Stored secrets come back as hints, which the API swaps for the secret. A
+// null field is sent as left out.
 func keepTransportFields(config, stored json.RawMessage) (json.RawMessage, error) {
 	var want []map[string]any
 	if err := json.Unmarshal(config, &want); err != nil {
@@ -649,8 +754,22 @@ func keepTransportFields(config, stored json.RawMessage) (json.RawMessage, error
 	}
 	var have []map[string]any
 	_ = json.Unmarshal(stored, &have)
-	for i, t := range want {
-		if i < len(have) && have[i]["type"] == t["type"] {
+	configured, storedOfType := map[any]int{}, map[any]int{}
+	for _, t := range want {
+		configured[t["type"]]++
+	}
+	for _, s := range have {
+		storedOfType[s["type"]]++
+	}
+	used := map[int]bool{}
+	for n, t := range want {
+		onlyOfType := configured[t["type"]] == 1 && storedOfType[t["type"]] == 1
+		i, err := storedTransport(t, have, used, onlyOfType)
+		if err != nil {
+			return nil, fmt.Errorf("transport %d: %w", n, err)
+		}
+		if i >= 0 {
+			used[i] = true
 			for k, v := range have[i] {
 				if _, set := t[k]; !set {
 					t[k] = v

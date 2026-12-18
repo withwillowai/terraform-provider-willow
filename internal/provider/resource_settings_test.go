@@ -193,3 +193,99 @@ resource "willow_ai_provider" "this" {
 		},
 	})
 }
+
+// Stored fields come from the transport with the same destination, never from
+// another one of the same type.
+func TestAccLogProvidersKeepFieldsByDestination(t *testing.T) {
+	f := newFakeWillow(t)
+	f.settings[logPath] = map[string]any{"transports": []any{
+		map[string]any{"type": "splunk", "host": "splunk-a.acme.com", "token": "splunk-token-a-0123456789", "anonymous": true, "index": "audit", "events": []any{"tool_call"}},
+		map[string]any{"type": "splunk", "host": "splunk-b.acme.com", "token": "splunk-token-b-0123456789"},
+	}}
+	config := func(transports string) string {
+		return providerBlock(f) + fmt.Sprintf(`
+resource "willow_log_providers" "this" {
+  transports = jsonencode([%s])
+}
+`, transports)
+	}
+	b := `{ type = "splunk", host = "splunk-b.acme.com", token = "splunk-token-b-0123456789" }`
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: protoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config:             config(b),
+				ResourceName:       "willow_log_providers.this",
+				ImportState:        true,
+				ImportStateId:      "log_providers",
+				ImportStatePersist: true,
+			},
+			{
+				Config: config(b),
+				Check: storedSetting(f, logPath, func(s map[string]any) error {
+					tr := s["transports"].([]any)
+					got := tr[0].(map[string]any)
+					if len(tr) != 1 || got["host"] != "splunk-b.acme.com" || got["anonymous"] != nil || got["index"] != nil || got["events"] != nil {
+						return fmt.Errorf("stored transports = %v", tr)
+					}
+					return nil
+				}),
+			},
+			{Config: config(b), PlanOnly: true},
+		},
+	})
+}
+
+// Moving to the built-in login turns enforcement off, as the dashboard does,
+// and switching providers doesn't carry the old provider's oauth_config over.
+func TestAccSSOTypeChange(t *testing.T) {
+	f := newFakeWillow(t)
+	f.settings[authPath] = map[string]any{
+		"provider":    "okta",
+		"enforce_sso": true,
+		"oauth_config": map[string]any{
+			"clientId": "cid", "clientSecret": "okta-secret-0123456789", "issuer": "https://acme.okta.com",
+		},
+	}
+	config := func(body string) string {
+		return providerBlock(f) + fmt.Sprintf(`
+resource "willow_sso" "this" {
+  %s
+}
+`, body)
+	}
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: protoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config:             config(`type = "okta"`),
+				ResourceName:       "willow_sso.this",
+				ImportState:        true,
+				ImportStateId:      "sso",
+				ImportStatePersist: true,
+			},
+			{
+				Config: config(`type = "azure"`),
+				Check: storedSetting(f, authPath, func(s map[string]any) error {
+					oc, _ := s["oauth_config"].(map[string]any)
+					if s["provider"] != "azure" || oc["issuer"] != nil || oc["clientSecret"] != nil {
+						return fmt.Errorf("stored auth = %v", s)
+					}
+					return nil
+				}),
+			},
+			{Config: config(`type = "azure"`), PlanOnly: true},
+			{
+				Config: config(`type = "default"`),
+				Check: storedSetting(f, authPath, func(s map[string]any) error {
+					if s["provider"] != "default" || s["enforce_sso"] != false {
+						return fmt.Errorf("stored auth = %v", s)
+					}
+					return nil
+				}),
+			},
+			{Config: config(`type = "default"`), PlanOnly: true},
+		},
+		CheckDestroy: func(*terraform.State) error { return nil },
+	})
+}

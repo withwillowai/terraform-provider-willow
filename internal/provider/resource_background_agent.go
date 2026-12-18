@@ -95,7 +95,8 @@ func (r *backgroundAgentResource) Schema(_ context.Context, _ resource.SchemaReq
 				Optional: true, Computed: true,
 				Validators: []validator.String{stringvalidator.OneOf("active", "disabled")},
 				Description: "active or disabled. A new agent starts as Willow creates it: active, or waiting for approval " +
-					"when the organization reviews new agents." + keptWhenLeftOut,
+					"when the organization reviews new agents. While it waits, a configured status stays in the plan (only an approver " +
+					"can move it) and the next apply after the approval sets it." + keptWhenLeftOut,
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"owner_ids": schema.SetAttribute{
@@ -395,6 +396,10 @@ func secretIDs(m backgroundAgentModel) map[string]bool {
 	return ids
 }
 
+// awaitingApproval is the status of an agent an organization that reviews new
+// agents hasn't approved yet.
+const awaitingApproval = "pending_approval"
+
 const draftedByOldWillow = "This Willow version doesn't support Terraform edits of an agent with the Agent Drafts beta on, " +
 	"so it saved the edit as an unpublished draft. Publish the draft in the dashboard, " +
 	"or update Willow and apply again."
@@ -406,7 +411,11 @@ func (r *backgroundAgentResource) apply(ctx context.Context, a *client.Backgroun
 	m.Description = keepTrimmed(m.Description, a.Description)
 	m.ShortDescription = keepTrimmed(m.ShortDescription, a.ShortDescription)
 	m.Icon = keepTrimmed(m.Icon, a.Icon)
-	m.Status = types.StringValue(a.Status)
+	// A configured status stands while the agent awaits approval: only an
+	// approver can move it, so a plan to change it could only fail.
+	if a.Status != awaitingApproval || !isKnown(m.Status) {
+		m.Status = types.StringValue(a.Status)
+	}
 	m.Platform = types.StringValue(a.Platform)
 	owners, diags := setOfStrings(ctx, a.OwnerIDs)
 	if diags.HasError() {
@@ -452,7 +461,15 @@ func (r *backgroundAgentResource) Create(ctx context.Context, req resource.Creat
 	}
 	plan.Secret = types.StringValue(created.Secret)
 	agent := created
-	if follow.Status != "" && (follow.Status != created.Status || follow.Triggers != nil) {
+	if created.Status == awaitingApproval && follow.Status != "" {
+		// Only an approver moves a requested agent; the next apply after the
+		// approval sets the configured status.
+		resp.Diagnostics.AddWarning("Background agent awaits approval",
+			fmt.Sprintf("The organization reviews new agents, so %s waits for an approver. It becomes active once approved; "+
+				"Terraform then sets status = %q if that differs.", created.Slug, follow.Status))
+		follow.Status = ""
+	}
+	if follow.Triggers != nil || (follow.Status != "" && follow.Status != created.Status) {
 		agent, err = r.client.UpdateBackgroundAgent(ctx, created.ID, follow)
 		if err == nil && agent.ShowsDraft() {
 			err = fmt.Errorf("%s", draftedByOldWillow)
@@ -494,6 +511,11 @@ func (r *backgroundAgentResource) Read(ctx context.Context, req resource.ReadReq
 	if err != nil {
 		resp.Diagnostics.AddError("Reading background agent failed", err.Error())
 		return
+	}
+	if agent.Status == awaitingApproval && isKnown(state.Status) && state.Status.ValueString() != awaitingApproval {
+		resp.Diagnostics.AddWarning("Background agent awaits approval",
+			fmt.Sprintf("%s waits for an approver, so it doesn't run yet. Terraform sets status = %q after the approval if that differs.",
+				agent.Slug, state.Status.ValueString()))
 	}
 	if agent.ShowsDraft() {
 		resp.Diagnostics.AddWarning("Background agent read shows its draft",

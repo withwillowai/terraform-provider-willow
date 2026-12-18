@@ -31,11 +31,11 @@ resource "willow_ai_provider" "this" {
 ### Optional
 
 - `api_key` (String, Sensitive) API key for the provider. Write-only: Willow never returns it, so a key changed outside Terraform isn't detected, only a removed one. Removing the attribute removes the stored key.
-- `base_url` (String) Endpoint for a custom or proxied provider. Left out, Willow keeps its current value while type stays the same; a new type starts from Willow's default. Left out, Willow keeps its current value, including one set in the dashboard.
-- `fast_model` (String) Model for quick tasks. Left out, Willow keeps its current value while type stays the same; a new type starts from Willow's default. Left out, Willow keeps its current value, including one set in the dashboard.
-- `long_model` (String) Model for longer, harder tasks. Left out, Willow keeps its current value while type stays the same; a new type starts from Willow's default. Left out, Willow keeps its current value, including one set in the dashboard.
-- `max_tokens` (Number) Maximum tokens per answer. Left out, Willow keeps its current value while type stays the same; a new type starts from Willow's default. Left out, Willow keeps its current value, including one set in the dashboard.
-- `stream` (Boolean) Stream answers. Left out, Willow keeps its current value while type stays the same; a new type starts from Willow's default. Left out, Willow keeps its current value, including one set in the dashboard.
+- `base_url` (String) Endpoint for a custom or proxied provider. Left out, Willow keeps its current value while type stays the same; a new type starts from Willow's default.
+- `fast_model` (String) Model for quick tasks. Left out, Willow keeps its current value while type stays the same; a new type starts from Willow's default.
+- `long_model` (String) Model for longer, harder tasks. Left out, Willow keeps its current value while type stays the same; a new type starts from Willow's default.
+- `max_tokens` (Number) Maximum tokens per answer. Left out, Willow keeps its current value while type stays the same; a new type starts from Willow's default.
+- `stream` (Boolean) Stream answers. Left out, Willow keeps its current value while type stays the same; a new type starts from Willow's default.
 - `temperature` (Number) Sampling temperature. Left out, Willow keeps its current value while type stays the same; a new type starts from Willow's default.
 
 ### Read-Only

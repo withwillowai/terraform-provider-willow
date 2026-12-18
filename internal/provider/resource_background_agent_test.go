@@ -312,3 +312,35 @@ func TestAccBackgroundAgentCreateDisabled(t *testing.T) {
 		},
 	})
 }
+
+// In an org that needs approval a new agent waits for an approver; the apply
+// says so and leaves it there instead of failing and deleting it.
+func TestAccBackgroundAgentAwaitsApproval(t *testing.T) {
+	f := newFakeWillow(t)
+	f.agentsNeedApproval = true
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: protoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: agentServer(f, `status = "active"`),
+				Check: storedAgent(f, func(a map[string]any) error {
+					if a["status"] != "pending_approval" {
+						return fmt.Errorf("stored status = %v", a["status"])
+					}
+					return nil
+				}),
+			},
+			{Config: agentServer(f, `status = "active"`), PlanOnly: true},
+			{
+				Config: agentServer(f, `status = "active"
+  description = "v2"`),
+				Check: storedAgent(f, func(a map[string]any) error {
+					if a["description"] != "v2" || a["status"] != "pending_approval" {
+						return fmt.Errorf("stored agent = %v", a)
+					}
+					return nil
+				}),
+			},
+		},
+	})
+}

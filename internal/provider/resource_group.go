@@ -242,8 +242,42 @@ func (r *groupResource) Update(ctx context.Context, req resource.UpdateRequest, 
 		resp.Diagnostics.AddError("Reading updated group failed", err.Error())
 		return
 	}
+	planned := plan
 	resp.Diagnostics.Append(r.apply(ctx, group, &plan)...)
+	keepUnsentGroup(&plan, planned, state)
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
+}
+
+// keepUnsentGroup gives each attribute the update didn't send its planned
+// value: Willow may have changed it since the plan, such as an MCP server
+// created in the same apply joining a group with auto_assign_mcps, and the
+// next refresh reads that.
+func keepUnsentGroup(m *groupModel, planned, prior groupModel) {
+	keepSet := func(dst *types.Set, p, s types.Set) {
+		if isKnown(p) && p.Equal(s) {
+			*dst = p
+		}
+	}
+	keepBool := func(dst *types.Bool, p, s types.Bool) {
+		if isKnown(p) && p.Equal(s) {
+			*dst = p
+		}
+	}
+	keepSet(&m.McpServerIDs, planned.McpServerIDs, prior.McpServerIDs)
+	keepSet(&m.ToolkitIDs, planned.ToolkitIDs, prior.ToolkitIDs)
+	for _, f := range []struct{ dst, p, s *types.Bool }{
+		{&m.AutoAssignUsers, &planned.AutoAssignUsers, &prior.AutoAssignUsers},
+		{&m.AutoAssignMachineUsers, &planned.AutoAssignMachineUsers, &prior.AutoAssignMachineUsers},
+		{&m.AutoAssignMcps, &planned.AutoAssignMcps, &prior.AutoAssignMcps},
+		{&m.ShowDraftMcps, &planned.ShowDraftMcps, &prior.ShowDraftMcps},
+		{&m.AutoAssignToolkits, &planned.AutoAssignToolkits, &prior.AutoAssignToolkits},
+		{&m.ShowDraftToolkits, &planned.ShowDraftToolkits, &prior.ShowDraftToolkits},
+		{&m.AutoAssignSkills, &planned.AutoAssignSkills, &prior.AutoAssignSkills},
+		{&m.ShowDraftSkills, &planned.ShowDraftSkills, &prior.ShowDraftSkills},
+		{&m.AutoAssignPlugins, &planned.AutoAssignPlugins, &prior.AutoAssignPlugins},
+	} {
+		keepBool(f.dst, *f.p, *f.s)
+	}
 }
 
 func (r *groupResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {

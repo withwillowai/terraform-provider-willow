@@ -90,3 +90,32 @@ func TestAccGroupKeepsWhatConfigLeavesOut(t *testing.T) {
 		},
 	})
 }
+
+// A group that gets every new MCP server can be renamed in the same apply
+// that creates one.
+func TestAccGroupRenameWhileGainingServer(t *testing.T) {
+	f := newFakeWillow(t)
+	config := func(name string) string {
+		return providerBlock(f) + fmt.Sprintf(`
+resource "willow_group" "eng" {
+  name             = %q
+  auto_assign_mcps = true
+}
+`, name)
+	}
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: protoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: config("Eng")},
+			{
+				PreConfig: func() { f.mu.Lock(); f.groupGainsServerOnWrite = true; f.mu.Unlock() },
+				Config:    config("Engineering"),
+			},
+			{
+				PreConfig: func() { f.mu.Lock(); f.groupGainsServerOnWrite = false; f.mu.Unlock() },
+				Config:    config("Engineering"),
+				PlanOnly:  true,
+			},
+		},
+	})
+}

@@ -33,7 +33,7 @@ resource "willow_sso" "this" {
 
 ### Optional
 
-- `enforce_sso` (Boolean) Require every admin to sign in with SSO. Needs a type other than default. Left out, Willow keeps its current value, including one set in the dashboard.
+- `enforce_sso` (Boolean) Require every admin to sign in with SSO. Needs a type other than default; type = "default" turns it off unless this says otherwise. Left out, Willow keeps its current value, including one set in the dashboard.
 - `oauth_config` (String, Sensitive) JSON settings for the provider, as in Admin Settings > Authentication, such as jsonencode({ clientId = "...", clientSecret = var.okta_secret, issuer = "https://acme.okta.com" }). For saml: idpSsoUrl, idpEntityId and idpCertificate. A key left out keeps its stored value while type stays the same; set it to null to remove it. Left out, Willow keeps its current value, including one set in the dashboard.
 
 ### Read-Only
