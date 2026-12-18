@@ -91,6 +91,57 @@ func TestAccGroupKeepsWhatConfigLeavesOut(t *testing.T) {
 	})
 }
 
+// A group whose mcp_server_ids the config sets gains a server during the
+// write (auto_assign_mcps, a dashboard edit): the create or update succeeds,
+// keeps the group, and the next apply removes the server.
+func TestAccGroupSetListGainsServerDuringWrite(t *testing.T) {
+	f := newFakeWillow(t)
+	config := func(ids string) string {
+		return providerBlock(f) + `
+resource "willow_mcp_server" "s" {
+  slug   = "s"
+  name   = "S"
+  config = jsonencode({ url = "https://s.example.com/mcp" })
+}
+resource "willow_group" "g" {
+  name           = "G"
+  mcp_server_ids = ` + ids + `
+}
+`
+	}
+	gaining := func(on bool) func() {
+		return func() { f.mu.Lock(); f.groupGainsServerOnWrite = on; f.mu.Unlock() }
+	}
+	var groupID string
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: protoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				PreConfig: gaining(true),
+				Config:    config(`[willow_mcp_server.s.id]`),
+				Check: func(s *terraform.State) error {
+					groupID = s.RootModule().Resources["willow_group.g"].Primary.ID
+					return nil
+				},
+				ExpectNonEmptyPlan: true,
+			},
+			{Config: config(`[]`), ExpectNonEmptyPlan: true},
+			{
+				PreConfig: gaining(false),
+				Config:    config(`[]`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction("willow_group.g", plancheck.ResourceActionUpdate)},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttrPtr("willow_group.g", "id", &groupID),
+					resource.TestCheckResourceAttr("willow_group.g", "mcp_server_ids.#", "0"),
+				),
+			},
+			{Config: config(`[]`), PlanOnly: true},
+		},
+	})
+}
+
 // A group that gets every new MCP server can be renamed in the same apply
 // that creates one.
 func TestAccGroupRenameWhileGainingServer(t *testing.T) {
