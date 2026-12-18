@@ -2,6 +2,8 @@ package provider
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/resourcevalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
@@ -57,11 +59,17 @@ func (r *adminUserResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"email": schema.StringAttribute{
-				Required:      true,
-				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
-				Description:   "Sign-in email. Changing it replaces the admin.",
+				Required: true,
+				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplaceIf(
+					func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
+						resp.RequiresReplace = !equalFoldValue(req.PlanValue, req.StateValue.ValueString())
+					},
+					"Changing the email, other than its case, replaces the admin.",
+					"Changing the email, other than its case, replaces the admin.",
+				)},
+				Description: "Sign-in email. Willow matches it ignoring case. Changing it, other than its case, replaces the admin.",
 			},
-			"name": schema.StringAttribute{Required: true},
+			"name": schema.StringAttribute{Required: true, Description: "Display name. Willow trims surrounding whitespace."},
 			"role": schema.StringAttribute{
 				Optional:    true,
 				Validators:  []validator.String{stringvalidator.OneOf("owner", "security", "it", "readonly")},
@@ -92,7 +100,7 @@ func (r *adminUserResource) Configure(_ context.Context, req resource.ConfigureR
 func (r *adminUserResource) apply(a *client.Admin, m *adminUserModel) {
 	m.ID = types.StringValue(a.ID)
 	m.Email = types.StringValue(a.Email)
-	m.Name = types.StringValue(a.Name)
+	m.Name = keepTrimmed(m.Name, &a.Name)
 	m.Role = stringOrNull(a.Role)
 	m.RoleID = stringOrNull(a.RoleID)
 	if m.SendInvite.IsNull() || m.SendInvite.IsUnknown() {
@@ -104,6 +112,16 @@ func (r *adminUserResource) Create(ctx context.Context, req resource.CreateReque
 	var plan adminUserModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+	// Willow stores emails as given, so Dana@ would be a second admin
+	// next to dana@.
+	if existing, err := r.client.GetAdmin(ctx, plan.Email.ValueString()); err == nil {
+		resp.Diagnostics.AddAttributeError(path.Root("email"), "Admin already exists",
+			fmt.Sprintf("%s is already an admin (ID %s). Import it instead: terraform import <address> %s", existing.Email, existing.ID, existing.Email))
+		return
+	} else if !client.IsNotFound(err) {
+		resp.Diagnostics.AddError("Reading admins failed", err.Error())
 		return
 	}
 	sendInvite := plan.SendInvite.ValueBool()
@@ -185,7 +203,17 @@ func (r *adminUserResource) Delete(ctx context.Context, req resource.DeleteReque
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if err := r.client.DeleteAdmin(ctx, state.Email.ValueString()); err != nil && !client.IsNotFound(err) {
+	// Willow deletes by exact email, and answers success when none matches,
+	// so delete by the email it has: state may differ in case.
+	current, err := r.client.GetAdmin(ctx, state.ID.ValueString())
+	if client.IsNotFound(err) {
+		return
+	}
+	if err != nil {
+		resp.Diagnostics.AddError("Reading admin before delete failed", err.Error())
+		return
+	}
+	if err := r.client.DeleteAdmin(ctx, current.Email); err != nil && !client.IsNotFound(err) {
 		resp.Diagnostics.AddError("Deleting admin failed", err.Error())
 	}
 }
@@ -250,10 +278,10 @@ func (r *adminRoleResource) input(ctx context.Context, m adminRoleModel) (client
 
 func (r *adminRoleResource) apply(ctx context.Context, role *client.AdminRole, m *adminRoleModel) bool {
 	m.ID = types.StringValue(role.ID)
-	m.Name = types.StringValue(role.Name)
+	m.Name = keepTrimmed(m.Name, &role.Name)
 	if role.Description != nil && *role.Description != "" {
-		m.Description = types.StringValue(*role.Description)
-	} else {
+		m.Description = keepTrimmed(m.Description, role.Description)
+	} else if !isKnown(m.Description) || strings.TrimSpace(m.Description.ValueString()) != "" {
 		m.Description = types.StringNull()
 	}
 	scopes, diags := setOfStrings(ctx, role.Scopes)
