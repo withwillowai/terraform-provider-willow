@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -97,7 +98,9 @@ func (r *gatewayResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 						"Changing a configured url creates a new gateway.", "Changing a configured url creates a new gateway.",
 					),
 				},
-				Description: "URL of the run service you host, such as https://mcp.example.com. For a tunnel, the URL Willow hosts.",
+				Description: "URL of the run service you host, such as https://mcp.example.com. For a tunnel, the URL Willow hosts. " +
+					"Changing it replaces the gateway. The plan stops when the gateway is the organization default and default = true " +
+					"isn't set, or when a willow_mcp_server names it in gateway_id.",
 			},
 			"isolated": schema.BoolAttribute{
 				Optional: true, Computed: true, Default: booldefault.StaticBool(false),
@@ -274,14 +277,30 @@ func (r *gatewayResource) ImportState(ctx context.Context, req resource.ImportSt
 
 const willowHostedGateway = "withwillow"
 
-// ModifyPlan refuses a second gateway with default = true in the same plan.
+// ModifyPlan refuses a second gateway with default = true in the same plan,
+// and a replace that would silently move the organization default.
 func (r *gatewayResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.Plan.Raw.IsNull() || r.client == nil {
 		return
 	}
-	var config gatewayModel
+	var config, plan gatewayModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
-	if resp.Diagnostics.HasError() || !config.Default.ValueBool() {
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if !req.State.Raw.IsNull() && !config.Default.ValueBool() {
+		var state gatewayModel
+		resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+		// The attributes whose change replaces the gateway; the framework
+		// doesn't pass their RequiresReplace on to ModifyPlan.
+		replaced := (!config.URL.IsNull() && !plan.URL.Equal(state.URL)) ||
+			!plan.Tunnel.Equal(state.Tunnel) || !plan.Isolated.Equal(state.Isolated)
+		if replaced && !resp.Diagnostics.HasError() {
+			resp.Diagnostics.Append(r.planReplacedDefault(ctx, state.ID.ValueString())...)
+		}
+	}
+	if !config.Default.ValueBool() {
 		return
 	}
 	// Keyed by the configuration, not the ID: a replace plans the gateway twice,
@@ -293,6 +312,29 @@ func (r *gatewayResource) ModifyPlan(ctx context.Context, req resource.ModifyPla
 			fmt.Sprintf("Another willow_gateway (%s) also sets default = true. An organization has one default run gateway; "+
 				"set it on one gateway only, or each apply moves it back and forth.", other))
 	}
+}
+
+// planReplacedDefault refuses to replace the organization's default gateway
+// unless the config keeps it the default: deleting it moves the default to
+// another gateway, often the Willow-hosted one, and the new gateway wouldn't
+// take it back.
+func (r *gatewayResource) planReplacedDefault(ctx context.Context, id string) diag.Diagnostics {
+	var diags diag.Diagnostics
+	g, err := r.client.GetGateway(ctx, id)
+	if client.IsNotFound(err) {
+		return diags
+	}
+	if err != nil {
+		diags.AddError("Reading gateway failed", err.Error())
+		return diags
+	}
+	if g.IsDefaultRun {
+		diags.AddAttributeError(path.Root("url"), "Replacing the default gateway",
+			"This change replaces the gateway, and it is the organization's default run gateway. Deleting it moves "+
+				"the default to another gateway, so servers and agents that don't name a gateway would run elsewhere. "+
+				"Set default = true to make the new gateway the default.")
+	}
+	return diags
 }
 
 // sameGatewayURL plans no change for a url that differs from the stored one
