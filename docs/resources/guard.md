@@ -3,12 +3,12 @@
 page_title: "willow_guard Resource - willow"
 subcategory: ""
 description: |-
-  A guard: checks run on tool calls and responses that redact, warn or block when their combined certainty reaches the threshold.
+  A guard: checks run on tool calls and responses that redact, warn or block when their combined certainty reaches the threshold. An attribute left out is not managed: the guard keeps its current value.
 ---
 
 # willow_guard (Resource)
 
-A guard: checks run on tool calls and responses that redact, warn or block when their combined certainty reaches the threshold.
+A guard: checks run on tool calls and responses that redact, warn or block when their combined certainty reaches the threshold. An attribute left out is not managed: the guard keeps its current value.
 
 ## Example Usage
 
@@ -40,18 +40,18 @@ resource "willow_guard" "no_cloud_keys" {
 
 ### Required
 
-- `checks` (String) JSON array of checks: { id, name, type = builtin | regex | jsonata | llm, certainty, config, disabled }. See the Guards API reference for each type's config.
+- `checks` (String) JSON array of checks: { id, name, type = builtin | regex | jsonata | llm, certainty, config, disabled }. See the Guards API reference for each type's config. A setting Willow returns that the configuration leaves out, such as a check disabled or an ignore_pattern added in the dashboard, shows as a change. On a built-in guard, the first apply that writes checks stops Willow's catalog updates to them: a new or updated default check then reaches the guard only through this list.
 - `name` (String)
 - `slug` (String)
 
 ### Optional
 
-- `action` (String)
-- `description` (String)
-- `message` (String) Message shown when the guard acts.
-- `scope` (String)
-- `status` (String) active or draft. Defaults to active.
-- `threshold` (Number) Combined certainty at which the guard acts. Defaults to 5.
+- `action` (String) redact, warn, warn_user or block. A new guard defaults to block. Left out, Willow keeps its current value, including one set in the dashboard.
+- `description` (String) Description; set "" to clear it. Left out, Willow keeps its current value, including one set in the dashboard.
+- `message` (String) Message shown when the guard acts; set "" to clear it. Left out, Willow keeps its current value, including one set in the dashboard.
+- `scope` (String) runtime (tool calls, prompts, agents) or buildtime (code and skill scans). A new guard defaults to runtime. Left out, Willow keeps its current value, including one set in the dashboard.
+- `status` (String) active or draft. A new guard defaults to active. Left out, Willow keeps its current value, including one set in the dashboard.
+- `threshold` (Number) Combined certainty at which the guard acts. A new guard defaults to 5. Left out, Willow keeps its current value, including one set in the dashboard.
 
 ### Read-Only
 

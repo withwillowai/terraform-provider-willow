@@ -35,12 +35,12 @@ resource "willow_otlp_export" "coralogix" {
 ### Optional
 
 - `api_key` (String, Sensitive) Bearer key for the endpoint. Write-only, like willow_ai_provider.api_key.
-- `endpoint` (String) OTLP/HTTP base URL without the signal path, such as https://ingress.eu2.coralogix.com:443. Required when enabled.
-- `forward_logs` (Boolean) Forward logs. Defaults to true.
-- `forward_metrics` (Boolean) Forward metrics. Defaults to true.
-- `forward_traces` (Boolean) Forward traces. Defaults to true.
-- `headers` (Map of String) Extra headers on every export, such as CX-Application-Name.
-- `preset` (String) coralogix or generic; only changes the setup guidance shown.
+- `endpoint` (String) OTLP/HTTP base URL without the signal path, such as https://ingress.eu2.coralogix.com:443. Required when enabled. Left out, Willow keeps its current value, including one set in the dashboard.
+- `forward_logs` (Boolean) Forward logs. Willow's default is true. Left out, Willow keeps its current value, including one set in the dashboard.
+- `forward_metrics` (Boolean) Forward metrics. Willow's default is true. Left out, Willow keeps its current value, including one set in the dashboard.
+- `forward_traces` (Boolean) Forward traces. Willow's default is true. Left out, Willow keeps its current value, including one set in the dashboard.
+- `headers` (Map of String, Sensitive) Extra headers on every export, such as CX-Application-Name; set {} to remove them. Left out, Willow keeps its current value, including one set in the dashboard.
+- `preset` (String) coralogix or generic; only changes the setup guidance shown. Left out, Willow keeps its current value, including one set in the dashboard.
 
 ### Read-Only
 

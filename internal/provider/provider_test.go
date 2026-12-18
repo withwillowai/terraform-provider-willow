@@ -47,8 +47,9 @@ resource "willow_mcp_server" "github" {
 
 resource "willow_toolkit" "triage" {
   slug  = "triage"
-  name  = "%[1]s"
-  tools = jsonencode({ (willow_mcp_server.github.id) = ["create_issue", "list_issues"] })
+  name   = "%[1]s"
+  status = "active"
+  tools  = jsonencode({ (willow_mcp_server.github.id) = ["create_issue", "list_issues"] })
 }
 
 resource "willow_group" "eng" {

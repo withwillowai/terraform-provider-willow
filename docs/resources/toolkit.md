@@ -3,12 +3,12 @@
 page_title: "willow_toolkit Resource - willow"
 subcategory: ""
 description: |-
-  An org-level toolkit: a curated set of tools from one or more MCP servers, plus optional prompts and resources.
+  An org-level toolkit: a curated set of tools from one or more MCP servers, plus optional prompts and resources. An attribute left out is not managed: the toolkit keeps its current value.
 ---
 
 # willow_toolkit (Resource)
 
-An org-level toolkit: a curated set of tools from one or more MCP servers, plus optional prompts and resources.
+An org-level toolkit: a curated set of tools from one or more MCP servers, plus optional prompts and resources. An attribute left out is not managed: the toolkit keeps its current value.
 
 ## Example Usage
 
@@ -17,6 +17,7 @@ resource "willow_toolkit" "triage" {
   slug        = "triage"
   name        = "Issue triage"
   description = "Read and file issues across GitHub and Jira"
+  status      = "active"
 
   tools = jsonencode({
     (willow_mcp_server.github.id) = ["list_issues", "create_issue", "add_issue_comment"]
@@ -36,10 +37,10 @@ resource "willow_toolkit" "triage" {
 
 ### Optional
 
-- `description` (String)
-- `prompts` (String) JSON array of prompts ({ name, slug, description, outputContent, arguments }).
-- `resources` (String) JSON array of resources ({ name, slug, description, outputContent }).
-- `status` (String) active (published) or draft. Defaults to active.
+- `description` (String) Description; set "" to clear it. Left out, Willow keeps its current value, including one set in the dashboard.
+- `prompts` (String) JSON array of prompts ({ name, slug, description, outputContent, arguments }); set jsonencode([]) to remove them. Left out, Willow keeps its current value, including one set in the dashboard.
+- `resources` (String) JSON array of resources ({ name, slug, description, outputContent }); set jsonencode([]) to remove them. Left out, Willow keeps its current value, including one set in the dashboard.
+- `status` (String) active (published) or draft. A new toolkit is a draft unless this says active. Left out, Willow keeps its current value, including one set in the dashboard.
 
 ### Read-Only
 

@@ -3,14 +3,15 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 
 	"github.com/hashicorp/terraform-plugin-framework-jsontypes/jsontypes"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -45,7 +46,8 @@ func (r *toolkitResource) Metadata(_ context.Context, req resource.MetadataReque
 
 func (r *toolkitResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "An org-level toolkit: a curated set of tools from one or more MCP servers, plus optional prompts and resources.",
+		Description: "An org-level toolkit: a curated set of tools from one or more MCP servers, plus optional prompts and resources. " +
+			"An attribute left out is not managed: the toolkit keeps its current value.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:      true,
@@ -55,14 +57,16 @@ func (r *toolkitResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				Required:   true,
 				Validators: []validator.String{slugValidator()},
 			},
-			"name": schema.StringAttribute{Required: true},
-			"description": schema.StringAttribute{
-				Optional: true, Computed: true, Default: stringdefault.StaticString(""),
-			},
+			"name":        schema.StringAttribute{Required: true},
+			"description": keptString("Description; set \"\" to clear it."),
 			"status": schema.StringAttribute{
-				Optional: true, Computed: true, Default: stringdefault.StaticString("active"),
-				Description: "active (published) or draft. Defaults to active.",
+				Optional: true, Computed: true,
+				Description: "active (published) or draft. A new toolkit is a draft unless this says active." + keptWhenLeftOut,
 				Validators:  []validator.String{stringvalidator.OneOf("active", "draft")},
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseStateForUnknown(),
+					defaultOnCreate("draft"),
+				},
 			},
 			"tools": schema.StringAttribute{
 				CustomType: jsontypes.NormalizedType{},
@@ -71,14 +75,20 @@ func (r *toolkitResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 					"jsonencode({ (willow_mcp_server.github.id) = [\"create_issue\"], (willow_mcp_server.jira.id) = \"all\" }).",
 			},
 			"prompts": schema.StringAttribute{
-				CustomType:  jsontypes.NormalizedType{},
-				Optional:    true,
-				Description: "JSON array of prompts ({ name, slug, description, outputContent, arguments }).",
+				CustomType: jsontypes.NormalizedType{},
+				Optional:   true,
+				Computed:   true,
+				Description: "JSON array of prompts ({ name, slug, description, outputContent, arguments }); " +
+					"set jsonencode([]) to remove them." + keptWhenLeftOut,
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"resources": schema.StringAttribute{
-				CustomType:  jsontypes.NormalizedType{},
-				Optional:    true,
-				Description: "JSON array of resources ({ name, slug, description, outputContent }).",
+				CustomType: jsontypes.NormalizedType{},
+				Optional:   true,
+				Computed:   true,
+				Description: "JSON array of resources ({ name, slug, description, outputContent }); " +
+					"set jsonencode([]) to remove them." + keptWhenLeftOut,
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 		},
 	}
@@ -88,23 +98,34 @@ func (r *toolkitResource) Configure(_ context.Context, req resource.ConfigureReq
 	r.client = clientFromResource(req, resp)
 }
 
-func (r *toolkitResource) toInput(m toolkitModel) client.ToolkitInput {
-	desc := m.Description.ValueString()
-	in := client.ToolkitInput{
-		Name:             m.Name.ValueString(),
-		Slug:             m.Slug.ValueString(),
-		Description:      &desc,
-		Status:           m.Status.ValueString(),
-		IntegrationTools: rawJSON(m.Tools),
-		Prompts:          rawJSON(m.Prompts),
-		Resources:        rawJSON(m.Resources),
+// toInput returns the write for m: with a prior state, only what changed.
+func (r *toolkitResource) toInput(m toolkitModel, prior *toolkitModel) client.ToolkitInput {
+	was := toolkitModel{}
+	if prior != nil {
+		was = *prior
 	}
-	// Explicit empty lists clear anything set outside Terraform.
-	if in.Prompts == nil {
-		in.Prompts = []byte("[]")
+	send := func(plan, state attr.Value) bool { return isKnown(plan) && (prior == nil || !plan.Equal(state)) }
+	var in client.ToolkitInput
+	if send(m.Name, was.Name) {
+		in.Name = m.Name.ValueString()
 	}
-	if in.Resources == nil {
-		in.Resources = []byte("[]")
+	if send(m.Slug, was.Slug) {
+		in.Slug = m.Slug.ValueString()
+	}
+	if send(m.Description, was.Description) {
+		in.Description = stringPtr(m.Description)
+	}
+	if send(m.Status, was.Status) {
+		in.Status = m.Status.ValueString()
+	}
+	if send(m.Tools, was.Tools) {
+		in.IntegrationTools = rawJSON(m.Tools)
+	}
+	if send(m.Prompts, was.Prompts) {
+		in.Prompts = rawJSON(m.Prompts)
+	}
+	if send(m.Resources, was.Resources) {
+		in.Resources = rawJSON(m.Resources)
 	}
 	return in
 }
@@ -119,11 +140,17 @@ func itemsOf(wrapper *struct {
 }
 
 func syncOptionalList(current jsontypes.Normalized, remote json.RawMessage) jsontypes.Normalized {
-	if current.IsNull() {
+	if !isKnown(current) {
 		if string(remote) == "[]" || string(remote) == "null" {
-			return current
+			return jsontypes.NewNormalizedNull()
 		}
 		return compactJSON(remote)
+	}
+	if string(remote) == "[]" || string(remote) == "null" {
+		var items []any
+		if json.Unmarshal([]byte(current.ValueString()), &items) == nil && len(items) == 0 {
+			return current
+		}
 	}
 	return syncJSON(current, remote)
 }
@@ -131,8 +158,8 @@ func syncOptionalList(current jsontypes.Normalized, remote json.RawMessage) json
 func (r *toolkitResource) apply(t *client.Toolkit, m *toolkitModel) {
 	m.ID = types.StringValue(t.ID)
 	m.Slug = types.StringValue(t.Slug)
-	m.Name = types.StringValue(t.Name)
-	m.Description = types.StringValue(t.Description)
+	m.Name = keepTrimmed(m.Name, &t.Name)
+	m.Description = keepTrimmed(m.Description, &t.Description)
 	m.Status = types.StringValue(t.Status)
 	if m.Tools.IsNull() || m.Tools.IsUnknown() {
 		m.Tools = compactJSON(t.IntegrationTools)
@@ -149,7 +176,7 @@ func (r *toolkitResource) Create(ctx context.Context, req resource.CreateRequest
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	in := r.toInput(plan)
+	in := r.toInput(plan, nil)
 	created, err := r.client.CreateToolkit(ctx, in)
 	if err != nil {
 		resp.Diagnostics.AddError("Creating toolkit failed", err.Error())
@@ -158,10 +185,17 @@ func (r *toolkitResource) Create(ctx context.Context, req resource.CreateRequest
 	// Willow creates toolkits as drafts; publishing is a second call.
 	if plan.Status.ValueString() != "draft" {
 		if err := r.client.UpdateToolkit(ctx, created.Slug, client.ToolkitInput{Status: plan.Status.ValueString()}); err != nil {
-			resp.Diagnostics.AddError("Publishing toolkit failed", err.Error())
-			// Keep the draft in state so the next apply publishes it.
-			r.apply(created, &plan)
-			resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
+			// A failed create is replaced on the next apply, so take the
+			// draft back and let that apply create it again.
+			if delErr := r.client.DeleteToolkit(ctx, created.Slug); delErr != nil && !client.IsNotFound(delErr) {
+				resp.Diagnostics.AddError("Publishing toolkit failed",
+					fmt.Sprintf("%s. Removing the unpublished draft failed too (%s); the next apply replaces it.", err, delErr))
+				r.apply(created, &plan)
+				resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
+				return
+			}
+			resp.Diagnostics.AddError("Publishing toolkit failed",
+				fmt.Sprintf("%s. The new toolkit was removed, so the next apply creates it again.", err))
 			return
 		}
 	}
@@ -205,7 +239,7 @@ func (r *toolkitResource) Update(ctx context.Context, req resource.UpdateRequest
 		resp.Diagnostics.AddError("Reading toolkit before update failed", err.Error())
 		return
 	}
-	in := r.toInput(plan)
+	in := r.toInput(plan, &state)
 	// Changing status needs the publish permission; don't ask for it otherwise.
 	if in.Status == current.Status {
 		in.Status = ""

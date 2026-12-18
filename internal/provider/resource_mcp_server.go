@@ -94,7 +94,7 @@ func (r *mcpServerResource) Metadata(_ context.Context, req resource.MetadataReq
 	resp.TypeName = req.ProviderTypeName + "_mcp_server"
 }
 
-const keptWhenLeftOut = " Left out, the server keeps its current value, including one set in the dashboard."
+const keptWhenLeftOut = " Left out, Willow keeps its current value, including one set in the dashboard."
 
 func keptString(description string) schema.StringAttribute {
 	return schema.StringAttribute{

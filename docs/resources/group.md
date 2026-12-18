@@ -3,12 +3,12 @@
 page_title: "willow_group Resource - willow"
 subcategory: ""
 description: |-
-  A Willow group and the MCP servers and toolkits its members can use. User membership is not managed here: it usually comes from SCIM or the identity provider. For a group SCIM provisions, don't declare it here: look it up with the willow_group data source and grant access with willow_group_mcp_server and willow_group_toolkit.
+  A Willow group and the MCP servers and toolkits its members can use. User membership is not managed here: it usually comes from SCIM or the identity provider. For a group SCIM provisions, don't declare it here: look it up with the willow_group data source and grant access with willow_group_mcp_server and willow_group_toolkit. An attribute left out is not managed: the group keeps its current value.
 ---
 
 # willow_group (Resource)
 
-A Willow group and the MCP servers and toolkits its members can use. User membership is not managed here: it usually comes from SCIM or the identity provider. For a group SCIM provisions, don't declare it here: look it up with the willow_group data source and grant access with willow_group_mcp_server and willow_group_toolkit.
+A Willow group and the MCP servers and toolkits its members can use. User membership is not managed here: it usually comes from SCIM or the identity provider. For a group SCIM provisions, don't declare it here: look it up with the willow_group data source and grant access with willow_group_mcp_server and willow_group_toolkit. An attribute left out is not managed: the group keeps its current value.
 
 ## Example Usage
 
@@ -42,17 +42,17 @@ data "willow_mcp_server" "slack" {
 
 ### Optional
 
-- `auto_assign_machine_users` (Boolean) Add every new machine user to the group. Left unmanaged when not set.
-- `auto_assign_mcps` (Boolean) Give the group every new MCP server. Left unmanaged when not set.
-- `auto_assign_plugins` (Boolean) Give the group every new plugin. Left unmanaged when not set.
-- `auto_assign_skills` (Boolean) Give the group every new skill. Left unmanaged when not set.
-- `auto_assign_toolkits` (Boolean) Give the group every new toolkit. Left unmanaged when not set.
-- `auto_assign_users` (Boolean) Add every new user to the group. Left unmanaged when not set.
-- `mcp_server_ids` (Set of String) IDs of the MCP servers the group can use. Authoritative: servers added in the dashboard are removed. Leave unset to manage access elsewhere, for example with willow_group_mcp_server. Do not combine with auto_assign_mcps = true.
-- `show_draft_mcps` (Boolean) Show draft MCP servers to the group. Left unmanaged when not set.
-- `show_draft_skills` (Boolean) Show draft skills to the group. Left unmanaged when not set.
-- `show_draft_toolkits` (Boolean) Show draft toolkits to the group. Left unmanaged when not set.
-- `toolkit_ids` (Set of String) IDs of the toolkits the group can use. Authoritative, like mcp_server_ids.
+- `auto_assign_machine_users` (Boolean) Add every new machine user to the group. Left out, Willow keeps its current value, including one set in the dashboard.
+- `auto_assign_mcps` (Boolean) Give the group every new MCP server. Left out, Willow keeps its current value, including one set in the dashboard.
+- `auto_assign_plugins` (Boolean) Give the group every new plugin. Left out, Willow keeps its current value, including one set in the dashboard.
+- `auto_assign_skills` (Boolean) Give the group every new skill. Left out, Willow keeps its current value, including one set in the dashboard.
+- `auto_assign_toolkits` (Boolean) Give the group every new toolkit. Left out, Willow keeps its current value, including one set in the dashboard.
+- `auto_assign_users` (Boolean) Add every new user to the group. Left out, Willow keeps its current value, including one set in the dashboard.
+- `mcp_server_ids` (Set of String) IDs of the MCP servers the group can use. Authoritative: servers added in the dashboard are removed; set [] to remove them all. Leave unset to manage access elsewhere, for example with willow_group_mcp_server: setting both on one group makes each apply undo the other. Do not combine with auto_assign_mcps = true. Left out, Willow keeps its current value, including one set in the dashboard.
+- `show_draft_mcps` (Boolean) Show draft MCP servers to the group. Left out, Willow keeps its current value, including one set in the dashboard.
+- `show_draft_skills` (Boolean) Show draft skills to the group. Left out, Willow keeps its current value, including one set in the dashboard.
+- `show_draft_toolkits` (Boolean) Show draft toolkits to the group. Left out, Willow keeps its current value, including one set in the dashboard.
+- `toolkit_ids` (Set of String) IDs of the toolkits the group can use. Authoritative, like mcp_server_ids; don't combine with willow_group_toolkit on the same group. Left out, Willow keeps its current value, including one set in the dashboard.
 
 ### Read-Only
 

@@ -172,6 +172,34 @@ func hintSecrets(v any) any {
 	return v
 }
 
+func restoreHints(incoming, stored any) any {
+	switch t := incoming.(type) {
+	case string:
+		if s, ok := stored.(string); ok && s != "" && t == client.SecretHint(s) && t != s {
+			return s
+		}
+	case map[string]any:
+		sm, _ := stored.(map[string]any)
+		out := map[string]any{}
+		for k, v := range t {
+			out[k] = restoreHints(v, sm[k])
+		}
+		return out
+	case []any:
+		sl, _ := stored.([]any)
+		out := make([]any, len(t))
+		for i := range t {
+			var si any
+			if i < len(sl) {
+				si = sl[i]
+			}
+			out[i] = restoreHints(t[i], si)
+		}
+		return out
+	}
+	return incoming
+}
+
 func (f *fakeWillow) publicSettingRaw(path string) map[string]any {
 	if stored, ok := f.settings[path]; ok {
 		return stored
@@ -206,9 +234,15 @@ func (f *fakeWillow) settingsRoute(w http.ResponseWriter, method, path string, b
 			errJSON(w, 400, "enforce_sso needs an SSO provider")
 			return
 		}
+		// A PUT replaces the setting: what it leaves out goes back to the
+		// default, and a secret sent back as its hint keeps the stored one.
 		next := map[string]any{}
-		for k, v := range body {
+		for k, v := range settingDefaults[path] {
 			next[k] = v
+		}
+		stored := f.publicSettingRaw(path)
+		for k, v := range body {
+			next[k] = restoreHints(v, stored[k])
 		}
 		if _, sent := body["api_key"]; !sent {
 			if _, has := settingDefaults[path]["api_key"]; has {

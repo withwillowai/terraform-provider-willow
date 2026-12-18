@@ -2,7 +2,9 @@ package provider
 
 import (
 	"context"
+	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -21,7 +23,34 @@ var (
 	_ resource.ResourceWithConfigure      = &gatewayResource{}
 	_ resource.ResourceWithImportState    = &gatewayResource{}
 	_ resource.ResourceWithValidateConfig = &gatewayResource{}
+	_ resource.ResourceWithModifyPlan     = &gatewayResource{}
 )
+
+// defaultClaims records, per provider instance, which gateway in the plan
+// sets default = true. Each resource can only see its own configuration, and
+// two claims would move the default back and forth on every apply.
+var defaultClaims sync.Map // *client.Client -> *gatewayClaims
+
+type gatewayClaims struct {
+	mu    sync.Mutex
+	owner string
+}
+
+// claimDefault reports the gateway that already claimed the default, if it
+// isn't key.
+func claimDefault(c *client.Client, key string) string {
+	v, _ := defaultClaims.LoadOrStore(c, &gatewayClaims{})
+	claims := v.(*gatewayClaims)
+	claims.mu.Lock()
+	defer claims.mu.Unlock()
+	if claims.owner == "" {
+		claims.owner = key
+	}
+	if claims.owner != key {
+		return claims.owner
+	}
+	return ""
+}
 
 func NewGatewayResource() resource.Resource { return &gatewayResource{} }
 
@@ -60,6 +89,7 @@ func (r *gatewayResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				Optional: true, Computed: true,
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.UseStateForUnknown(),
+					sameGatewayURL{},
 					stringplanmodifier.RequiresReplaceIf(
 						func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
 							resp.RequiresReplace = !req.ConfigValue.IsNull()
@@ -74,10 +104,7 @@ func (r *gatewayResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				PlanModifiers: replaceBool,
 				Description:   "The url only resolves inside your network, so Willow never calls it. Admin-time features that call the gateway (tool listing, guard testing) are unavailable.",
 			},
-			"label": schema.StringAttribute{
-				Optional:    true,
-				Description: "Name shown in Admin Settings > Gateways.",
-			},
+			"label": keptString("Name shown in Admin Settings > Gateways; set \"\" to clear it."),
 			"default": schema.BoolAttribute{
 				Optional: true,
 				Description: "Make this the organization's default run gateway. There is always exactly one default, " +
@@ -124,11 +151,7 @@ func (r *gatewayResource) apply(g *client.Gateway, m *gatewayModel) {
 	if m.URL.IsNull() || m.URL.IsUnknown() || g.Value == nil || normalizeGatewayURL(m.URL.ValueString()) != *g.Value {
 		m.URL = stringOrNull(g.Value)
 	}
-	if g.Label != nil && *g.Label != "" {
-		m.Label = types.StringValue(*g.Label)
-	} else {
-		m.Label = types.StringNull()
-	}
+	m.Label = keepTrimmed(m.Label, g.Label)
 	if !m.Default.IsNull() {
 		m.Default = types.BoolValue(g.IsDefaultRun)
 	}
@@ -203,7 +226,7 @@ func (r *gatewayResource) Update(ctx context.Context, req resource.UpdateRequest
 			"The organization always has one default run gateway. Set default = true on another gateway instead.")
 		return
 	}
-	if !plan.Label.Equal(state.Label) {
+	if isKnown(plan.Label) && !plan.Label.Equal(state.Label) {
 		if err := r.client.SetGatewayLabel(ctx, id, stringPtr(plan.Label)); err != nil {
 			resp.Diagnostics.AddError("Renaming gateway failed", err.Error())
 			return
@@ -236,5 +259,57 @@ func normalizeGatewayURL(u string) string {
 
 // ImportState takes the gateway ID shown in Admin Settings > Gateways.
 func (r *gatewayResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+	gw, err := r.client.GetGateway(ctx, req.ID)
+	if err != nil {
+		resp.Diagnostics.AddError("Importing gateway failed", err.Error())
+		return
+	}
+	if gw.Type == willowHostedGateway {
+		resp.Diagnostics.AddError("Willow hosts this gateway",
+			"willow_gateway manages gateways you run: a URL or a Willow Tunnel. Willow's own gateway can't be created or deleted, so leave it out of Terraform.")
+		return
+	}
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
+}
+
+const willowHostedGateway = "withwillow"
+
+// ModifyPlan refuses a second gateway with default = true in the same plan.
+func (r *gatewayResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() || r.client == nil {
+		return
+	}
+	var config gatewayModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if resp.Diagnostics.HasError() || !config.Default.ValueBool() {
+		return
+	}
+	// Keyed by the configuration, not the ID: a replace plans the gateway twice,
+	// once with its ID and once as a new gateway, and both are the same claim.
+	key := fmt.Sprintf("gateway url=%q label=%q tunnel=%v isolated=%v",
+		config.URL.ValueString(), config.Label.ValueString(), config.Tunnel.ValueBool(), config.Isolated.ValueBool())
+	if other := claimDefault(r.client, key); other != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("default"), "Two default gateways",
+			fmt.Sprintf("Another willow_gateway (%s) also sets default = true. An organization has one default run gateway; "+
+				"set it on one gateway only, or each apply moves it back and forth.", other))
+	}
+}
+
+// sameGatewayURL plans no change for a url that differs from the stored one
+// only in what Willow strips (surrounding spaces, trailing slashes).
+type sameGatewayURL struct{}
+
+func (sameGatewayURL) Description(context.Context) string {
+	return "A url Willow stores the same way is unchanged."
+}
+
+func (m sameGatewayURL) MarkdownDescription(ctx context.Context) string { return m.Description(ctx) }
+
+func (sameGatewayURL) PlanModifyString(_ context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	if !isKnown(req.ConfigValue) || !isKnown(req.StateValue) {
+		return
+	}
+	if normalizeGatewayURL(req.ConfigValue.ValueString()) == normalizeGatewayURL(req.StateValue.ValueString()) {
+		resp.PlanValue = req.StateValue
+	}
 }

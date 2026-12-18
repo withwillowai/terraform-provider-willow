@@ -23,6 +23,14 @@ type BackgroundAgent struct {
 	Settings         json.RawMessage `json:"settings"`
 	// Secret is the agent's API secret, returned only on create.
 	Secret string `json:"secret"`
+	// Draft is set when the response shows the agent's Agent Drafts draft
+	// instead of the deployed agent, as a Willow that ignores live does.
+	Draft json.RawMessage `json:"draft,omitempty"`
+}
+
+// ShowsDraft reports whether a carries the agent's unpublished draft.
+func (a *BackgroundAgent) ShowsDraft() bool {
+	return len(a.Draft) > 0 && string(a.Draft) != "null"
 }
 
 type BackgroundAgentInput struct {
@@ -45,9 +53,13 @@ func agentPath(id string) string {
 	return "/api/background-agents/" + url.PathEscape(id)
 }
 
+// live reads and writes the deployed agent, not its Agent Drafts draft: a
+// Terraform edit has no Publish step.
+var live = url.Values{"live": {"true"}}
+
 func (c *Client) GetBackgroundAgent(ctx context.Context, id string) (*BackgroundAgent, error) {
 	var out envelope[BackgroundAgent]
-	if err := c.do(ctx, http.MethodGet, agentPath(id), nil, nil, &out); err != nil {
+	if err := c.do(ctx, http.MethodGet, agentPath(id), live, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out.Data, nil
@@ -75,7 +87,7 @@ func (c *Client) UpdateBackgroundAgent(ctx context.Context, id string, in Backgr
 	managedBy := ManagedBy
 	in.ManagedBy = &managedBy
 	var out envelope[BackgroundAgent]
-	if err := c.do(ctx, http.MethodPatch, agentPath(id), nil, in, &out); err != nil {
+	if err := c.do(ctx, http.MethodPatch, agentPath(id), live, in, &out); err != nil {
 		return nil, err
 	}
 	return &out.Data, nil

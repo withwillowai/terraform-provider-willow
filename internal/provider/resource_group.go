@@ -4,10 +4,12 @@ import (
 	"context"
 	"regexp"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
@@ -46,19 +48,13 @@ func (r *groupResource) Metadata(_ context.Context, req resource.MetadataRequest
 	resp.TypeName = req.ProviderTypeName + "_group"
 }
 
-func optionalBool(description string) schema.BoolAttribute {
-	return schema.BoolAttribute{
-		Optional:    true,
-		Description: description + " Left unmanaged when not set.",
-	}
-}
-
 func (r *groupResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "A Willow group and the MCP servers and toolkits its members can use. " +
 			"User membership is not managed here: it usually comes from SCIM or the identity provider. " +
 			"For a group SCIM provisions, don't declare it here: look it up with the willow_group data source " +
-			"and grant access with willow_group_mcp_server and willow_group_toolkit.",
+			"and grant access with willow_group_mcp_server and willow_group_toolkit. " +
+			"An attribute left out is not managed: the group keeps its current value.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:      true,
@@ -68,24 +64,30 @@ func (r *groupResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			"mcp_server_ids": schema.SetAttribute{
 				ElementType: types.StringType,
 				Optional:    true,
-				Description: "IDs of the MCP servers the group can use. Authoritative: servers added in the dashboard are removed. " +
-					"Leave unset to manage access elsewhere, for example with willow_group_mcp_server. " +
-					"Do not combine with auto_assign_mcps = true.",
+				Computed:    true,
+				Description: "IDs of the MCP servers the group can use. Authoritative: servers added in the dashboard are removed; " +
+					"set [] to remove them all. Leave unset to manage access elsewhere, for example with willow_group_mcp_server: " +
+					"setting both on one group makes each apply undo the other. " +
+					"Do not combine with auto_assign_mcps = true." + keptWhenLeftOut,
+				PlanModifiers: []planmodifier.Set{setplanmodifier.UseStateForUnknown()},
 			},
 			"toolkit_ids": schema.SetAttribute{
 				ElementType: types.StringType,
 				Optional:    true,
-				Description: "IDs of the toolkits the group can use. Authoritative, like mcp_server_ids.",
+				Computed:    true,
+				Description: "IDs of the toolkits the group can use. Authoritative, like mcp_server_ids; " +
+					"don't combine with willow_group_toolkit on the same group." + keptWhenLeftOut,
+				PlanModifiers: []planmodifier.Set{setplanmodifier.UseStateForUnknown()},
 			},
-			"auto_assign_users":         optionalBool("Add every new user to the group."),
-			"auto_assign_machine_users": optionalBool("Add every new machine user to the group."),
-			"auto_assign_mcps":          optionalBool("Give the group every new MCP server."),
-			"show_draft_mcps":           optionalBool("Show draft MCP servers to the group."),
-			"auto_assign_toolkits":      optionalBool("Give the group every new toolkit."),
-			"show_draft_toolkits":       optionalBool("Show draft toolkits to the group."),
-			"auto_assign_skills":        optionalBool("Give the group every new skill."),
-			"show_draft_skills":         optionalBool("Show draft skills to the group."),
-			"auto_assign_plugins":       optionalBool("Give the group every new plugin."),
+			"auto_assign_users":         keptBool("Add every new user to the group."),
+			"auto_assign_machine_users": keptBool("Add every new machine user to the group."),
+			"auto_assign_mcps":          keptBool("Give the group every new MCP server."),
+			"show_draft_mcps":           keptBool("Show draft MCP servers to the group."),
+			"auto_assign_toolkits":      keptBool("Give the group every new toolkit."),
+			"show_draft_toolkits":       keptBool("Show draft toolkits to the group."),
+			"auto_assign_skills":        keptBool("Give the group every new skill."),
+			"show_draft_skills":         keptBool("Show draft skills to the group."),
+			"auto_assign_plugins":       keptBool("Give the group every new plugin."),
 		},
 	}
 }
@@ -102,62 +104,69 @@ func boolPtr(v types.Bool) *bool {
 	return &b
 }
 
-func (r *groupResource) toInput(ctx context.Context, m groupModel) (client.GroupInput, diag.Diagnostics) {
+// toInput returns the write for m: with a prior state, only what changed.
+func (r *groupResource) toInput(ctx context.Context, m groupModel, prior *groupModel) (client.GroupInput, diag.Diagnostics) {
 	var diags diag.Diagnostics
-	settings := &client.GroupSettings{
-		AutoAssignUsers:        boolPtr(m.AutoAssignUsers),
-		AutoAssignMachineUsers: boolPtr(m.AutoAssignMachineUsers),
-		AutoAssignMcps:         boolPtr(m.AutoAssignMcps),
-		ShowDraftMcps:          boolPtr(m.ShowDraftMcps),
-		AutoAssignToolkits:     boolPtr(m.AutoAssignToolkits),
-		ShowDraftToolkits:      boolPtr(m.ShowDraftToolkits),
-		AutoAssignSkills:       boolPtr(m.AutoAssignSkills),
-		ShowDraftSkills:        boolPtr(m.ShowDraftSkills),
-		AutoAssignPlugins:      boolPtr(m.AutoAssignPlugins),
+	was := groupModel{}
+	if prior != nil {
+		was = *prior
 	}
-	servers, d := stringsOfSet(ctx, m.McpServerIDs)
-	diags.Append(d...)
-	toolkits, d := stringsOfSet(ctx, m.ToolkitIDs)
-	diags.Append(d...)
-	return client.GroupInput{
-		Name:         m.Name.ValueString(),
-		Settings:     settings,
-		McpServerIDs: servers,
-		ToolkitIDs:   toolkits,
-	}, diags
+	send := func(plan, state attr.Value) bool { return isKnown(plan) && (prior == nil || !plan.Equal(state)) }
+	setting := func(plan, state types.Bool) *bool {
+		if !send(plan, state) {
+			return nil
+		}
+		return boolPtr(plan)
+	}
+	settings := client.GroupSettings{
+		AutoAssignUsers:        setting(m.AutoAssignUsers, was.AutoAssignUsers),
+		AutoAssignMachineUsers: setting(m.AutoAssignMachineUsers, was.AutoAssignMachineUsers),
+		AutoAssignMcps:         setting(m.AutoAssignMcps, was.AutoAssignMcps),
+		ShowDraftMcps:          setting(m.ShowDraftMcps, was.ShowDraftMcps),
+		AutoAssignToolkits:     setting(m.AutoAssignToolkits, was.AutoAssignToolkits),
+		ShowDraftToolkits:      setting(m.ShowDraftToolkits, was.ShowDraftToolkits),
+		AutoAssignSkills:       setting(m.AutoAssignSkills, was.AutoAssignSkills),
+		ShowDraftSkills:        setting(m.ShowDraftSkills, was.ShowDraftSkills),
+		AutoAssignPlugins:      setting(m.AutoAssignPlugins, was.AutoAssignPlugins),
+	}
+	in := client.GroupInput{Name: m.Name.ValueString()}
+	if settings != (client.GroupSettings{}) {
+		in.Settings = &settings
+	}
+	if send(m.McpServerIDs, was.McpServerIDs) {
+		ids, d := stringsOfSet(ctx, m.McpServerIDs)
+		diags.Append(d...)
+		in.McpServerIDs = ids
+	}
+	if send(m.ToolkitIDs, was.ToolkitIDs) {
+		ids, d := stringsOfSet(ctx, m.ToolkitIDs)
+		diags.Append(d...)
+		in.ToolkitIDs = ids
+	}
+	return in, diags
 }
 
-// apply reads managed attributes only: unset ones stay null.
 func (r *groupResource) apply(ctx context.Context, g *client.Group, m *groupModel) diag.Diagnostics {
 	var diags diag.Diagnostics
 	m.ID = types.StringValue(g.ID)
 	m.Name = types.StringValue(g.Name)
-	if !m.McpServerIDs.IsNull() {
-		v, d := setOfStrings(ctx, g.IntegrationIDs)
-		diags.Append(d...)
-		m.McpServerIDs = v
-	}
-	if !m.ToolkitIDs.IsNull() {
-		v, d := setOfStrings(ctx, g.ToolkitIDs)
-		diags.Append(d...)
-		m.ToolkitIDs = v
-	}
-	readBool := func(current types.Bool, remote *bool) types.Bool {
-		if current.IsNull() {
-			return current
-		}
-		return types.BoolValue(remote != nil && *remote)
-	}
+	v, d := setOfStrings(ctx, g.IntegrationIDs)
+	diags.Append(d...)
+	m.McpServerIDs = v
+	v, d = setOfStrings(ctx, g.ToolkitIDs)
+	diags.Append(d...)
+	m.ToolkitIDs = v
+	readBool := func(remote *bool) types.Bool { return types.BoolValue(remote != nil && *remote) }
 	s := g.Settings
-	m.AutoAssignUsers = readBool(m.AutoAssignUsers, s.AutoAssignUsers)
-	m.AutoAssignMachineUsers = readBool(m.AutoAssignMachineUsers, s.AutoAssignMachineUsers)
-	m.AutoAssignMcps = readBool(m.AutoAssignMcps, s.AutoAssignMcps)
-	m.ShowDraftMcps = readBool(m.ShowDraftMcps, s.ShowDraftMcps)
-	m.AutoAssignToolkits = readBool(m.AutoAssignToolkits, s.AutoAssignToolkits)
-	m.ShowDraftToolkits = readBool(m.ShowDraftToolkits, s.ShowDraftToolkits)
-	m.AutoAssignSkills = readBool(m.AutoAssignSkills, s.AutoAssignSkills)
-	m.ShowDraftSkills = readBool(m.ShowDraftSkills, s.ShowDraftSkills)
-	m.AutoAssignPlugins = readBool(m.AutoAssignPlugins, s.AutoAssignPlugins)
+	m.AutoAssignUsers = readBool(s.AutoAssignUsers)
+	m.AutoAssignMachineUsers = readBool(s.AutoAssignMachineUsers)
+	m.AutoAssignMcps = readBool(s.AutoAssignMcps)
+	m.ShowDraftMcps = readBool(s.ShowDraftMcps)
+	m.AutoAssignToolkits = readBool(s.AutoAssignToolkits)
+	m.ShowDraftToolkits = readBool(s.ShowDraftToolkits)
+	m.AutoAssignSkills = readBool(s.AutoAssignSkills)
+	m.ShowDraftSkills = readBool(s.ShowDraftSkills)
+	m.AutoAssignPlugins = readBool(s.AutoAssignPlugins)
 	return diags
 }
 
@@ -167,7 +176,7 @@ func (r *groupResource) Create(ctx context.Context, req resource.CreateRequest, 
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	in, diags := r.toInput(ctx, plan)
+	in, diags := r.toInput(ctx, plan, nil)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -212,7 +221,7 @@ func (r *groupResource) Update(ctx context.Context, req resource.UpdateRequest, 
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	in, diags := r.toInput(ctx, plan)
+	in, diags := r.toInput(ctx, plan, &state)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -233,8 +242,42 @@ func (r *groupResource) Update(ctx context.Context, req resource.UpdateRequest, 
 		resp.Diagnostics.AddError("Reading updated group failed", err.Error())
 		return
 	}
+	planned := plan
 	resp.Diagnostics.Append(r.apply(ctx, group, &plan)...)
+	keepUnsentGroup(&plan, planned, state)
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
+}
+
+// keepUnsentGroup gives each attribute the update didn't send its planned
+// value: Willow may have changed it since the plan, such as an MCP server
+// created in the same apply joining a group with auto_assign_mcps, and the
+// next refresh reads that.
+func keepUnsentGroup(m *groupModel, planned, prior groupModel) {
+	keepSet := func(dst *types.Set, p, s types.Set) {
+		if isKnown(p) && p.Equal(s) {
+			*dst = p
+		}
+	}
+	keepBool := func(dst *types.Bool, p, s types.Bool) {
+		if isKnown(p) && p.Equal(s) {
+			*dst = p
+		}
+	}
+	keepSet(&m.McpServerIDs, planned.McpServerIDs, prior.McpServerIDs)
+	keepSet(&m.ToolkitIDs, planned.ToolkitIDs, prior.ToolkitIDs)
+	for _, f := range []struct{ dst, p, s *types.Bool }{
+		{&m.AutoAssignUsers, &planned.AutoAssignUsers, &prior.AutoAssignUsers},
+		{&m.AutoAssignMachineUsers, &planned.AutoAssignMachineUsers, &prior.AutoAssignMachineUsers},
+		{&m.AutoAssignMcps, &planned.AutoAssignMcps, &prior.AutoAssignMcps},
+		{&m.ShowDraftMcps, &planned.ShowDraftMcps, &prior.ShowDraftMcps},
+		{&m.AutoAssignToolkits, &planned.AutoAssignToolkits, &prior.AutoAssignToolkits},
+		{&m.ShowDraftToolkits, &planned.ShowDraftToolkits, &prior.ShowDraftToolkits},
+		{&m.AutoAssignSkills, &planned.AutoAssignSkills, &prior.AutoAssignSkills},
+		{&m.ShowDraftSkills, &planned.ShowDraftSkills, &prior.ShowDraftSkills},
+		{&m.AutoAssignPlugins, &planned.AutoAssignPlugins, &prior.AutoAssignPlugins},
+	} {
+		keepBool(f.dst, *f.p, *f.s)
+	}
 }
 
 func (r *groupResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -269,29 +312,7 @@ func (r *groupResource) ImportState(ctx context.Context, req resource.ImportStat
 		resp.Diagnostics.AddError("Importing group failed", err.Error())
 		return
 	}
-	// Non-null values mark attributes for Read to fill in, so the first plan
-	// after import shows the group as it is.
-	m := groupModel{
-		ID:           types.StringValue(group.ID),
-		Name:         types.StringValue(group.Name),
-		McpServerIDs: types.SetValueMust(types.StringType, nil),
-		ToolkitIDs:   types.SetValueMust(types.StringType, nil),
-	}
-	marker := func(remote *bool) types.Bool {
-		if remote == nil {
-			return types.BoolNull()
-		}
-		return types.BoolValue(*remote)
-	}
-	s := group.Settings
-	m.AutoAssignUsers = marker(s.AutoAssignUsers)
-	m.AutoAssignMachineUsers = marker(s.AutoAssignMachineUsers)
-	m.AutoAssignMcps = marker(s.AutoAssignMcps)
-	m.ShowDraftMcps = marker(s.ShowDraftMcps)
-	m.AutoAssignToolkits = marker(s.AutoAssignToolkits)
-	m.ShowDraftToolkits = marker(s.ShowDraftToolkits)
-	m.AutoAssignSkills = marker(s.AutoAssignSkills)
-	m.ShowDraftSkills = marker(s.ShowDraftSkills)
-	m.AutoAssignPlugins = marker(s.AutoAssignPlugins)
+	var m groupModel
+	resp.Diagnostics.Append(r.apply(ctx, group, &m)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, m)...)
 }

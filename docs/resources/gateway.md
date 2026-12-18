@@ -45,7 +45,7 @@ resource "willow_gateway" "edge" {
 
 - `default` (Boolean) Make this the organization's default run gateway. There is always exactly one default, so to move it set default = true on another gateway rather than false here.
 - `isolated` (Boolean) The url only resolves inside your network, so Willow never calls it. Admin-time features that call the gateway (tool listing, guard testing) are unavailable.
-- `label` (String) Name shown in Admin Settings > Gateways.
+- `label` (String) Name shown in Admin Settings > Gateways; set "" to clear it. Left out, Willow keeps its current value, including one set in the dashboard.
 - `tunnel` (Boolean) Create a Willow Tunnel. Willow hosts the URL and your run service connects out to it with auth_secret. Conflicts with url.
 - `url` (String) URL of the run service you host, such as https://mcp.example.com. For a tunnel, the URL Willow hosts.
 

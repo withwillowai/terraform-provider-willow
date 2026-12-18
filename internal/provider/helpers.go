@@ -87,6 +87,78 @@ func syncJSON(current jsontypes.Normalized, remote json.RawMessage) jsontypes.No
 	return compactJSON(remote)
 }
 
+// syncJSONStrict is syncJSON for JSON whose unconfigured fields matter, such
+// as a guard's checks: a field Willow returns that the configuration leaves
+// out counts as a change unless it is empty (false, "", 0, null, [] or {}) or
+// one of ignore, which Willow derives itself.
+func syncJSONStrict(current jsontypes.Normalized, remote json.RawMessage, ignore map[string]bool) jsontypes.Normalized {
+	if current.IsNull() || current.IsUnknown() {
+		return current
+	}
+	if len(remote) == 0 || string(remote) == "null" {
+		return jsontypes.NewNormalizedNull()
+	}
+	var want, got any
+	if json.Unmarshal([]byte(current.ValueString()), &want) != nil || json.Unmarshal(remote, &got) != nil {
+		return compactJSON(remote)
+	}
+	if reflect.DeepEqual(want, projectStrict(got, want, ignore)) {
+		return current
+	}
+	return compactJSON(remote)
+}
+
+// projectStrict is project, keeping as well the object keys shape doesn't
+// name whose values aren't empty.
+func projectStrict(got, shape any, ignore map[string]bool) any {
+	switch s := shape.(type) {
+	case map[string]any:
+		g, ok := got.(map[string]any)
+		if !ok {
+			return got
+		}
+		out := make(map[string]any, len(s))
+		for k, gv := range g {
+			if sv, named := s[k]; named {
+				out[k] = projectStrict(gv, sv, ignore)
+			} else if !ignore[k] && !isEmptyJSON(gv) {
+				out[k] = gv
+			}
+		}
+		return out
+	case []any:
+		g, ok := got.([]any)
+		if !ok || len(g) != len(s) {
+			return got
+		}
+		out := make([]any, len(g))
+		for i := range g {
+			out[i] = projectStrict(g[i], s[i], ignore)
+		}
+		return out
+	default:
+		return project(got, shape)
+	}
+}
+
+func isEmptyJSON(v any) bool {
+	switch t := v.(type) {
+	case nil:
+		return true
+	case bool:
+		return !t
+	case string:
+		return t == ""
+	case float64:
+		return t == 0
+	case []any:
+		return len(t) == 0
+	case map[string]any:
+		return len(t) == 0
+	}
+	return false
+}
+
 // compactJSON matches the formatting of jsonencode(), so imported values
 // compare equal to the configuration that would produce them.
 // compactJSON writes raw the way jsonencode() does, with sorted keys, so an
@@ -119,6 +191,9 @@ func project(got, shape any) any {
 		for k, sv := range s {
 			if gv, ok := g[k]; ok {
 				out[k] = project(gv, sv)
+			} else if sv == nil {
+				// A null the configuration writes reads back as absent.
+				out[k] = nil
 			}
 		}
 		return out
