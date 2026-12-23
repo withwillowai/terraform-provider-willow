@@ -628,8 +628,8 @@ func (r *mcpServerResource) Update(ctx context.Context, req resource.UpdateReque
 	}
 	slug := plan.Slug.ValueString()
 	if in.RequestSettings != nil && plan.Settings.IsUnknown() {
-		// Willow drops the settings a write leaves out, so send its current
-		// ones; a masked value keeps the stored secret.
+		// Willow drops the settings a write leaves out (it keeps headers), so
+		// send its current ones; a masked value keeps the stored secret.
 		current, err := r.client.GetMcpServer(ctx, slug)
 		if err != nil {
 			resp.Diagnostics.AddError("Reading MCP server before update failed", err.Error())
@@ -725,26 +725,30 @@ func (r *mcpServerResource) ModifyPlan(ctx context.Context, req resource.ModifyP
 	}
 	resp.Diagnostics.Append(r.planAuth(ctx, req, resp)...)
 	// Last, as it depends on whether anything else changes.
-	resp.Diagnostics.Append(r.planUnmanagedSettings(ctx, req, resp)...)
+	resp.Diagnostics.Append(r.planUnmanagedSecrets(ctx, req, resp)...)
 }
 
-// planUnmanagedSettings has an update read back the settings the configuration
-// leaves out, rather than keep those in state: Willow masks secret ones, so a
-// secret saved in state before it did can be out of date. A plan that changes
-// nothing else stays empty.
-func (r *mcpServerResource) planUnmanagedSettings(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) diag.Diagnostics {
+// planUnmanagedSecrets has an update read back the headers and settings the
+// configuration leaves out, rather than send those in state: Willow masks
+// secret ones, so a secret kept in state can be out of date. A plan that
+// changes nothing else stays empty.
+func (r *mcpServerResource) planUnmanagedSecrets(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) diag.Diagnostics {
 	var diags diag.Diagnostics
 	if req.State.Raw.IsNull() || resp.Plan.Raw.Equal(req.State.Raw) {
 		return diags
 	}
-	var config, state types.Map
-	p := path.Root("settings")
-	diags.Append(req.Config.GetAttribute(ctx, p, &config)...)
-	diags.Append(req.State.GetAttribute(ctx, p, &state)...)
-	if diags.HasError() || !config.IsNull() || len(state.Elements()) == 0 {
-		return diags
+	for _, name := range []string{"headers", "settings"} {
+		var config, state types.Map
+		p := path.Root(name)
+		diags.Append(req.Config.GetAttribute(ctx, p, &config)...)
+		diags.Append(req.State.GetAttribute(ctx, p, &state)...)
+		if diags.HasError() {
+			return diags
+		}
+		if config.IsNull() && len(state.Elements()) > 0 {
+			diags.Append(resp.Plan.SetAttribute(ctx, p, types.MapUnknown(types.StringType))...)
+		}
 	}
-	diags.Append(resp.Plan.SetAttribute(ctx, p, types.MapUnknown(types.StringType))...)
 	return diags
 }
 
