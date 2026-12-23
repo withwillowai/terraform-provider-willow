@@ -154,6 +154,51 @@ func TestAccMcpServerStaleSecretSettingNotSent(t *testing.T) {
 	})
 }
 
+// A header handed over to the dashboard, by removing it from the
+// configuration, and rotated there is not overwritten with the old value.
+func TestAccMcpServerStaleHeaderNotSent(t *testing.T) {
+	f := newFakeWillow(t)
+	stored := func(want string) tfresource.TestCheckFunc {
+		return storedServer(f, "s", func(s map[string]any) error {
+			hs, _ := s["request_settings"].(map[string]any)["headers"].([]any)
+			if len(hs) != 1 || hs[0].(map[string]any)["value"] != want {
+				return fmt.Errorf("stored headers = %v, want one with %s", hs, want)
+			}
+			return nil
+		})
+	}
+	const header = "headers.X-Key"
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: protoV6ProviderFactories,
+		Steps: []tfresource.TestStep{
+			{
+				Config: plainServerConfig(f, `headers = { X-Key = "old-key" }`),
+				Check:  tfresource.TestCheckResourceAttr("willow_mcp_server.s", header, "old-key"),
+			},
+			{Config: plainServerConfig(f, ``), PlanOnly: true},
+			{
+				PreConfig: func() {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					f.servers["s"]["request_settings"].(map[string]any)["headers"] = []any{map[string]any{"key": "X-Key", "value": "rotated-key"}}
+				},
+				Config: plainServerConfig(f, `timeout_ms = 1000`),
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					stored("rotated-key"),
+					tfresource.TestCheckResourceAttr("willow_mcp_server.s", header, client.MaskedHeaderValue),
+				),
+			},
+			{Config: plainServerConfig(f, `timeout_ms = 1000`), PlanOnly: true},
+			// Configured again, it is written.
+			{
+				Config: plainServerConfig(f, `headers = { X-Key = "tf-key" }`),
+				Check:  stored("tf-key"),
+			},
+			{Config: plainServerConfig(f, `headers = { X-Key = "tf-key" }`), PlanOnly: true},
+		},
+	})
+}
+
 // config can hold credentials, so it never shows in a plan or in logs.
 func TestMcpServerConfigIsSensitive(t *testing.T) {
 	var resp resource.SchemaResponse
