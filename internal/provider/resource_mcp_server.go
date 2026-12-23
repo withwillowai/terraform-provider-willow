@@ -44,6 +44,10 @@ type mcpServerResource struct{ client *client.Client }
 // which an interrupt doesn't cancel.
 const republishTimeout = 15 * time.Second
 
+// takeBackTimeout bounds removing a new server whose create failed halfway,
+// which an interrupt doesn't cancel.
+const takeBackTimeout = 15 * time.Second
+
 type mcpServerAuthModel struct {
 	Type          types.String         `tfsdk:"type"`
 	ClientID      types.String         `tfsdk:"client_id"`
@@ -721,7 +725,18 @@ func (r *mcpServerResource) Create(ctx context.Context, req resource.CreateReque
 	}
 	if toolSettings != nil {
 		if err := r.client.UpdateMcpServer(ctx, slug, client.McpServerInput{ToolSettings: toolSettings}); err != nil {
-			resp.Diagnostics.AddError("Setting the MCP server's tools failed", err.Error())
+			// A failed create is replaced on the next apply, so take the
+			// server back and let that apply create it again.
+			delErr := r.takeBack(ctx, slug, plan.Status.ValueString())
+			if delErr == nil {
+				resp.Diagnostics.AddError("Setting the MCP server's tools failed",
+					fmt.Sprintf("%s. The new server was removed, so the next apply creates it again.", err))
+				return
+			}
+			resp.Diagnostics.AddError("Setting the MCP server's tools failed",
+				fmt.Sprintf("%s. Removing the new server failed too (%s); the next apply replaces it.", err, delErr))
+			plan.Slug = types.StringValue(slug)
+			resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 			return
 		}
 	}
@@ -734,6 +749,24 @@ func (r *mcpServerResource) Create(ctx context.Context, req resource.CreateReque
 	resp.Diagnostics.Append(r.apply(ctx, server, &plan)...)
 	keepPlannedTools(plannedTools, &plan, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
+}
+
+// takeBack deletes a server this create just made, even when an interrupt
+// (Ctrl-C) is what made the create fail. Willow refuses to delete a published
+// server, so it is unpublished first.
+func (r *mcpServerResource) takeBack(ctx context.Context, slug, status string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), takeBackTimeout)
+	defer cancel()
+	if err := r.client.SetMcpServerStatus(ctx, slug, "draft"); err != nil {
+		if client.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if err := r.client.DeleteMcpServer(ctx, slug, status); err != nil && !client.IsNotFound(err) {
+		return err
+	}
+	return nil
 }
 
 func (r *mcpServerResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {

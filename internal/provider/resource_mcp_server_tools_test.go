@@ -3,6 +3,7 @@ package provider
 import (
 	"fmt"
 	"reflect"
+	"regexp"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -100,6 +101,73 @@ func TestAccMcpServerToolsUpdateAndRelease(t *testing.T) {
 			{
 				Config: minimalServer(f, "Docs", ""),
 				Check:  storedServer(f, "docs", storedTools(map[string]any{})),
+			},
+		},
+	})
+}
+
+// Setting the tools is a second call after the create; if it fails, the
+// server isn't left behind for the next apply to trip over its slug.
+func TestAccMcpServerToolsFailOnCreate(t *testing.T) {
+	f := newFakeWillow(t)
+	f.failToolSettings = true
+	config := minimalServer(f, "Docs", `status = "active"
+  `+disabledSearch)
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: protoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config:      config,
+				ExpectError: regexp.MustCompile(`(?s)Failed to set the tools.*creates it\s+again`),
+			},
+			{
+				PreConfig: func() {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					f.failToolSettings = false
+					if len(f.servers) != 0 {
+						t.Errorf("%d servers left after the failed create", len(f.servers))
+					}
+				},
+				Config:             config,
+				ExpectNonEmptyPlan: true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction("willow_mcp_server.docs", plancheck.ResourceActionCreate),
+				}},
+				Check: resource.TestCheckResourceAttr("willow_mcp_server.docs", "status", "active"),
+			},
+		},
+	})
+}
+
+// If removing it fails too, the server is in state, so the next apply
+// replaces it.
+func TestAccMcpServerToolsFailOnCreateAndRemove(t *testing.T) {
+	f := newFakeWillow(t)
+	f.failToolSettings = true
+	f.failServerDelete = true
+	config := minimalServer(f, "Docs", `status = "active"
+  `+disabledSearch)
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: protoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config:      config,
+				ExpectError: regexp.MustCompile(`(?s)Failed to set the tools.*next\s+apply\s+replaces\s+it`),
+			},
+			{
+				PreConfig: func() {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					f.failToolSettings = false
+					f.failServerDelete = false
+				},
+				Config:             config,
+				ExpectNonEmptyPlan: true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction("willow_mcp_server.docs", plancheck.ResourceActionReplace),
+				}},
+				Check: resource.TestCheckResourceAttr("willow_mcp_server.docs", "status", "active"),
 			},
 		},
 	})
