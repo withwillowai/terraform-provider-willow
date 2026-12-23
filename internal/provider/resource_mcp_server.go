@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -93,7 +94,21 @@ type mcpServerModel struct {
 	Metadata         jsontypes.Normalized `tfsdk:"metadata"`
 	GatewayID        types.String         `tfsdk:"gateway_id"`
 	OAuthOnGateway   types.Bool           `tfsdk:"oauth_on_gateway"`
+	Tools            types.Map            `tfsdk:"tools"`
 }
+
+type mcpServerToolModel struct {
+	Enabled       types.Bool   `tfsdk:"enabled"`
+	ForceApproval types.String `tfsdk:"force_approval"`
+}
+
+var mcpServerToolType = types.ObjectType{AttrTypes: map[string]attr.Type{
+	"enabled":        types.BoolType,
+	"force_approval": types.StringType,
+}}
+
+// noApproval is force_approval's value for a tool that explicitly needs none.
+const noApproval = "none"
 
 func (r *mcpServerResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_mcp_server"
@@ -277,8 +292,76 @@ func (r *mcpServerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 					"Left out, the server keeps its current setting.",
 				PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
 			},
+			"tools": schema.MapNestedAttribute{
+				Optional: true,
+				Description: "What the organization sets for tools, by tool slug. Terraform owns each attribute it sets, and the dashboard shows it " +
+					"read-only; every tool and attribute it leaves out is set in the dashboard. Tool names, descriptions and schemas are " +
+					"never set here: they keep following the upstream server or Willow's catalog. Removing a tool from the map hands it " +
+					"back to the dashboard with its current value. A tool the server doesn't list yet (such as on a new server) is applied " +
+					"on a later apply, once the server has it. Left out, Terraform doesn't manage tools.",
+				NestedObject: schema.NestedAttributeObject{
+					Attributes: map[string]schema.Attribute{
+						"enabled": schema.BoolAttribute{
+							Optional:    true,
+							Description: "Whether users can call the tool.",
+						},
+						"force_approval": schema.StringAttribute{
+							Optional:    true,
+							Description: "Approval each call needs: user, admin, or none.",
+							Validators:  []validator.String{stringvalidator.OneOf("user", "admin", noApproval)},
+						},
+					},
+				},
+			},
 		},
 	}
+}
+
+// toolSettingsInput is the complete tools map of m, as Willow takes it.
+func toolSettingsInput(ctx context.Context, m mcpServerModel, diags *diag.Diagnostics) *map[string]client.ToolSetting {
+	tools := map[string]mcpServerToolModel{}
+	diags.Append(m.Tools.ElementsAs(ctx, &tools, false)...)
+	out := make(map[string]client.ToolSetting, len(tools))
+	for slug, t := range tools {
+		var setting client.ToolSetting
+		if isKnown(t.Enabled) {
+			v := t.Enabled.ValueBool()
+			setting.Enabled = &v
+		}
+		if isKnown(t.ForceApproval) {
+			if t.ForceApproval.ValueString() == noApproval {
+				setting.ForceApproval = json.RawMessage("null")
+			} else {
+				setting.ForceApproval, _ = json.Marshal(t.ForceApproval.ValueString())
+			}
+		}
+		out[slug] = setting
+	}
+	return &out
+}
+
+// toolsState is what Willow says Terraform sets for each tool.
+func toolsState(ctx context.Context, settings map[string]client.ToolSetting, diags *diag.Diagnostics) types.Map {
+	tools := make(map[string]mcpServerToolModel, len(settings))
+	for slug, s := range settings {
+		t := mcpServerToolModel{Enabled: types.BoolNull(), ForceApproval: types.StringNull()}
+		if s.Enabled != nil {
+			t.Enabled = types.BoolValue(*s.Enabled)
+		}
+		if len(s.ForceApproval) > 0 {
+			var v *string
+			_ = json.Unmarshal(s.ForceApproval, &v)
+			if v == nil {
+				t.ForceApproval = types.StringValue(noApproval)
+			} else {
+				t.ForceApproval = types.StringValue(*v)
+			}
+		}
+		tools[slug] = t
+	}
+	out, d := types.MapValueFrom(ctx, mcpServerToolType, tools)
+	diags.Append(d...)
+	return out
 }
 
 func (r *mcpServerResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -347,6 +430,13 @@ func (r *mcpServerResource) toInput(ctx context.Context, m mcpServerModel, prior
 	if send(m.OAuthOnGateway, was.OAuthOnGateway) {
 		v := m.OAuthOnGateway.ValueBool()
 		in.OAuthOnGateway = &v
+	}
+	if send(m.Tools, was.Tools) {
+		in.ToolSettings = toolSettingsInput(ctx, m, &diags)
+	} else if prior != nil && m.Tools.IsNull() && isKnown(was.Tools) {
+		// The map was removed from the configuration: hand every tool back.
+		empty := map[string]client.ToolSetting{}
+		in.ToolSettings = &empty
 	}
 
 	if send(m.Auth, was.Auth) {
@@ -516,6 +606,14 @@ func (r *mcpServerResource) apply(ctx context.Context, s *client.McpServer, m *m
 	m.DisablePrompts = types.BoolValue(boolOr(ps.DisablePrompts, false))
 	m.AutoSyncTools = types.BoolValue(boolOr(ps.AutoSyncTools, false))
 	m.LocalMcp = types.BoolValue(boolOr(ps.LocalMcp, false))
+
+	// Only a configuration that manages tools reads them back, so a tool it
+	// lists that Willow couldn't apply yet shows as drift and is retried.
+	if isKnown(m.Tools) {
+		m.Tools = toolsState(ctx, s.ToolSettings, &diags)
+	} else {
+		m.Tools = types.MapNull(mcpServerToolType)
+	}
 	return diags
 }
 
@@ -581,10 +679,18 @@ func (r *mcpServerResource) Create(ctx context.Context, req resource.CreateReque
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	toolSettings := in.ToolSettings
+	in.ToolSettings = nil
 	slug, err := r.client.CreateMcpServer(ctx, in)
 	if err != nil {
 		resp.Diagnostics.AddError("Creating MCP server failed", err.Error())
 		return
+	}
+	if toolSettings != nil {
+		if err := r.client.UpdateMcpServer(ctx, slug, client.McpServerInput{ToolSettings: toolSettings}); err != nil {
+			resp.Diagnostics.AddError("Setting the MCP server's tools failed", err.Error())
+			return
+		}
 	}
 	server, err := r.client.GetMcpServer(ctx, slug)
 	if err != nil {
