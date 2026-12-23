@@ -297,8 +297,8 @@ func (r *mcpServerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 				Description: "What the organization sets for tools, by tool slug. Terraform owns each attribute it sets, and the dashboard shows it " +
 					"read-only; every tool and attribute it leaves out is set in the dashboard. Tool names, descriptions and schemas are " +
 					"never set here: they keep following the upstream server or Willow's catalog. Removing a tool from the map hands it " +
-					"back to the dashboard with its current value. A tool the server doesn't list yet (such as on a new server) is applied " +
-					"on a later apply, once the server has it. Left out, Terraform doesn't manage tools.",
+					"back to the dashboard with its current value. A tool the server doesn't list yet (such as on a new server) gives a " +
+					"warning and is applied on a later apply, once the server has it. Left out, Terraform doesn't manage tools.",
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
 						"enabled": schema.BoolAttribute{
@@ -340,9 +340,17 @@ func toolSettingsInput(ctx context.Context, m mcpServerModel, diags *diag.Diagno
 	return &out
 }
 
-// toolsState is what Willow says Terraform sets for each tool.
-func toolsState(ctx context.Context, settings map[string]client.ToolSetting, diags *diag.Diagnostics) types.Map {
+// toolsState is what Willow says Terraform sets for each tool. An entry of
+// prior that sets nothing is kept: Willow has nothing to return for it.
+func toolsState(ctx context.Context, settings map[string]client.ToolSetting, prior types.Map, diags *diag.Diagnostics) types.Map {
 	tools := make(map[string]mcpServerToolModel, len(settings))
+	priorTools := map[string]mcpServerToolModel{}
+	diags.Append(prior.ElementsAs(ctx, &priorTools, false)...)
+	for slug, t := range priorTools {
+		if t.Enabled.IsNull() && t.ForceApproval.IsNull() {
+			tools[slug] = t
+		}
+	}
 	for slug, s := range settings {
 		t := mcpServerToolModel{Enabled: types.BoolNull(), ForceApproval: types.StringNull()}
 		if s.Enabled != nil {
@@ -362,6 +370,31 @@ func toolsState(ctx context.Context, settings map[string]client.ToolSetting, dia
 	out, d := types.MapValueFrom(ctx, mcpServerToolType, tools)
 	diags.Append(d...)
 	return out
+}
+
+// keepPlannedTools puts the planned tools map back into m after a write, as
+// Terraform requires, and warns about the tools Willow didn't apply. The next
+// refresh reads those as missing, so the next apply sends them again.
+func keepPlannedTools(planned types.Map, m *mcpServerModel, diags *diag.Diagnostics) {
+	if !isKnown(planned) {
+		return
+	}
+	applied := m.Tools.Elements()
+	var missing []string
+	for slug, want := range planned.Elements() {
+		if got, ok := applied[slug]; !ok || !got.Equal(want) {
+			missing = append(missing, slug)
+		}
+	}
+	m.Tools = planned
+	if len(missing) == 0 {
+		return
+	}
+	sort.Strings(missing)
+	diags.AddAttributeWarning(path.Root("tools"), "Some tool settings are not applied yet",
+		fmt.Sprintf("MCP server %q doesn't list these tools: %s. Check their names. If the server is new, apply again "+
+			"once Willow has listed its tools; a self-hosted Willow may need an update to support tools.",
+			m.Slug.ValueString(), strings.Join(missing, ", ")))
 }
 
 func (r *mcpServerResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -610,7 +643,7 @@ func (r *mcpServerResource) apply(ctx context.Context, s *client.McpServer, m *m
 	// Only a configuration that manages tools reads them back, so a tool it
 	// lists that Willow couldn't apply yet shows as drift and is retried.
 	if isKnown(m.Tools) {
-		m.Tools = toolsState(ctx, s.ToolSettings, &diags)
+		m.Tools = toolsState(ctx, s.ToolSettings, m.Tools, &diags)
 	} else {
 		m.Tools = types.MapNull(mcpServerToolType)
 	}
@@ -697,7 +730,9 @@ func (r *mcpServerResource) Create(ctx context.Context, req resource.CreateReque
 		resp.Diagnostics.AddError("Reading created MCP server failed", err.Error())
 		return
 	}
+	plannedTools := plan.Tools
 	resp.Diagnostics.Append(r.apply(ctx, server, &plan)...)
+	keepPlannedTools(plannedTools, &plan, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
@@ -754,7 +789,9 @@ func (r *mcpServerResource) Update(ctx context.Context, req resource.UpdateReque
 		resp.Diagnostics.AddError("Reading updated MCP server failed", err.Error())
 		return
 	}
+	plannedTools := plan.Tools
 	resp.Diagnostics.Append(r.apply(ctx, server, &plan)...)
+	keepPlannedTools(plannedTools, &plan, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 

@@ -167,7 +167,7 @@ func (c *Client) UpdateMcpServer(ctx context.Context, slug string, in McpServerI
 // SetMcpServerStatus changes only the publication state.
 func (c *Client) SetMcpServerStatus(ctx context.Context, slug, status string) error {
 	return c.do(ctx, http.MethodPatch, "/api/mcp-servers", url.Values{"slug": {slug}},
-		map[string]string{"status": status}, nil)
+		map[string]string{"status": status, "managed_by": ManagedBy}, nil)
 }
 
 // DeleteMcpServer deletes the server, remembering status as the status it had
