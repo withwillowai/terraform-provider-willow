@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -78,6 +79,8 @@ type fakeWillow struct {
 	plainSettings bool
 	// failServerDelete answers 500 to an MCP server delete.
 	failServerDelete bool
+	// failToolSettings answers 500 to an MCP server's tool settings.
+	failToolSettings bool
 	// unpublishMergesDraft merges a pending draft into an MCP server as it is
 	// unpublished, as db-service does.
 	unpublishMergesDraft bool
@@ -224,6 +227,7 @@ func (f *fakeWillow) mcpServers(w http.ResponseWriter, method, slug string, body
 			out["request_settings"] = masked
 		}
 		delete(out, "draft")
+		delete(out, "listed_tools")
 		out["draft_pending"] = s["status"] == "active" && s["draft"] != nil
 		if p, ok := s["mcp_proxy"].(string); ok {
 			out["mcp_proxy"] = queryValueRE.ReplaceAllString(p, "${1}"+client.RedactedValue)
@@ -296,6 +300,23 @@ func (f *fakeWillow) mcpServers(w http.ResponseWriter, method, slug string, body
 			return
 		}
 		f.serverPatches = append(f.serverPatches, cloneJSON(body))
+		// Like mcp-s-db-service: settings apply live, and only to tools the
+		// server lists ("listed_tools"). An entry that sets nothing isn't stored.
+		if sent, ok := body["tool_settings"].(map[string]any); ok {
+			if f.failToolSettings {
+				errJSON(w, 500, "Failed to set the tools")
+				return
+			}
+			listed, _ := s["listed_tools"].([]string)
+			applied := map[string]any{}
+			for tool, v := range sent {
+				if fields, _ := v.(map[string]any); len(fields) > 0 && slices.Contains(listed, tool) {
+					applied[tool] = fields
+				}
+			}
+			s["tool_settings"] = applied
+			delete(body, "tool_settings")
+		}
 		// A published server keeps content edits in its draft unless the
 		// caller publishes them.
 		publish := body["publish"] == true

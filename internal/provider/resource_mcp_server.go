@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -42,6 +43,10 @@ type mcpServerResource struct{ client *client.Client }
 // republishTimeout bounds publishing a server again after a failed delete,
 // which an interrupt doesn't cancel.
 const republishTimeout = 15 * time.Second
+
+// takeBackTimeout bounds removing a new server whose create failed halfway,
+// which an interrupt doesn't cancel.
+const takeBackTimeout = 15 * time.Second
 
 type mcpServerAuthModel struct {
 	Type          types.String         `tfsdk:"type"`
@@ -93,7 +98,21 @@ type mcpServerModel struct {
 	Metadata         jsontypes.Normalized `tfsdk:"metadata"`
 	GatewayID        types.String         `tfsdk:"gateway_id"`
 	OAuthOnGateway   types.Bool           `tfsdk:"oauth_on_gateway"`
+	Tools            types.Map            `tfsdk:"tools"`
 }
+
+type mcpServerToolModel struct {
+	Enabled       types.Bool   `tfsdk:"enabled"`
+	ForceApproval types.String `tfsdk:"force_approval"`
+}
+
+var mcpServerToolType = types.ObjectType{AttrTypes: map[string]attr.Type{
+	"enabled":        types.BoolType,
+	"force_approval": types.StringType,
+}}
+
+// noApproval is force_approval's value for a tool that explicitly needs none.
+const noApproval = "none"
 
 func (r *mcpServerResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_mcp_server"
@@ -277,8 +296,109 @@ func (r *mcpServerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 					"Left out, the server keeps its current setting.",
 				PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
 			},
+			"tools": schema.MapNestedAttribute{
+				Optional: true,
+				Description: "What the organization sets for tools, by tool slug. Terraform owns each attribute it sets, and the dashboard shows it " +
+					"read-only; every tool and attribute it leaves out is set in the dashboard. Tool names, descriptions and schemas are " +
+					"never set here: they keep following the upstream server or Willow's catalog. Removing a tool from the map hands it " +
+					"back to the dashboard with its current value. A tool the server doesn't list yet (such as on a new server) gives a " +
+					"warning, and Willow applies its settings when the server first lists it. Left out, Terraform doesn't manage tools.",
+				NestedObject: schema.NestedAttributeObject{
+					Attributes: map[string]schema.Attribute{
+						"enabled": schema.BoolAttribute{
+							Optional:    true,
+							Description: "Whether users can call the tool.",
+						},
+						"force_approval": schema.StringAttribute{
+							Optional:    true,
+							Description: "Approval each call needs: user, admin, or none.",
+							Validators:  []validator.String{stringvalidator.OneOf("user", "admin", noApproval)},
+						},
+					},
+				},
+			},
 		},
 	}
+}
+
+// toolSettingsInput is the complete tools map of m, as Willow takes it.
+func toolSettingsInput(ctx context.Context, m mcpServerModel, diags *diag.Diagnostics) *map[string]client.ToolSetting {
+	tools := map[string]mcpServerToolModel{}
+	diags.Append(m.Tools.ElementsAs(ctx, &tools, false)...)
+	out := make(map[string]client.ToolSetting, len(tools))
+	for slug, t := range tools {
+		var setting client.ToolSetting
+		if isKnown(t.Enabled) {
+			v := t.Enabled.ValueBool()
+			setting.Enabled = &v
+		}
+		if isKnown(t.ForceApproval) {
+			if t.ForceApproval.ValueString() == noApproval {
+				setting.ForceApproval = json.RawMessage("null")
+			} else {
+				setting.ForceApproval, _ = json.Marshal(t.ForceApproval.ValueString())
+			}
+		}
+		out[slug] = setting
+	}
+	return &out
+}
+
+// toolsState is what Willow says Terraform sets for each tool. An entry of
+// prior that sets nothing is kept: Willow has nothing to return for it.
+func toolsState(ctx context.Context, settings map[string]client.ToolSetting, prior types.Map, diags *diag.Diagnostics) types.Map {
+	tools := make(map[string]mcpServerToolModel, len(settings))
+	priorTools := map[string]mcpServerToolModel{}
+	diags.Append(prior.ElementsAs(ctx, &priorTools, false)...)
+	for slug, t := range priorTools {
+		if t.Enabled.IsNull() && t.ForceApproval.IsNull() {
+			tools[slug] = t
+		}
+	}
+	for slug, s := range settings {
+		t := mcpServerToolModel{Enabled: types.BoolNull(), ForceApproval: types.StringNull()}
+		if s.Enabled != nil {
+			t.Enabled = types.BoolValue(*s.Enabled)
+		}
+		if len(s.ForceApproval) > 0 {
+			var v *string
+			_ = json.Unmarshal(s.ForceApproval, &v)
+			if v == nil {
+				t.ForceApproval = types.StringValue(noApproval)
+			} else {
+				t.ForceApproval = types.StringValue(*v)
+			}
+		}
+		tools[slug] = t
+	}
+	out, d := types.MapValueFrom(ctx, mcpServerToolType, tools)
+	diags.Append(d...)
+	return out
+}
+
+// keepPlannedTools puts the planned tools map back into m after a write, as
+// Terraform requires, and warns about the tools Willow didn't apply. The next
+// refresh reads those as missing, so the next apply sends them again.
+func keepPlannedTools(planned types.Map, m *mcpServerModel, diags *diag.Diagnostics) {
+	if !isKnown(planned) {
+		return
+	}
+	applied := m.Tools.Elements()
+	var missing []string
+	for slug, want := range planned.Elements() {
+		if got, ok := applied[slug]; !ok || !got.Equal(want) {
+			missing = append(missing, slug)
+		}
+	}
+	m.Tools = planned
+	if len(missing) == 0 {
+		return
+	}
+	sort.Strings(missing)
+	diags.AddAttributeWarning(path.Root("tools"), "Some tool settings are not applied yet",
+		fmt.Sprintf("MCP server %q doesn't list these tools: %s. Check their names. If the server is new, "+
+			"Willow applies these settings when it first lists the tools; a self-hosted Willow may need an update to support tools.",
+			m.Slug.ValueString(), strings.Join(missing, ", ")))
 }
 
 func (r *mcpServerResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -347,6 +467,13 @@ func (r *mcpServerResource) toInput(ctx context.Context, m mcpServerModel, prior
 	if send(m.OAuthOnGateway, was.OAuthOnGateway) {
 		v := m.OAuthOnGateway.ValueBool()
 		in.OAuthOnGateway = &v
+	}
+	if send(m.Tools, was.Tools) {
+		in.ToolSettings = toolSettingsInput(ctx, m, &diags)
+	} else if prior != nil && m.Tools.IsNull() && isKnown(was.Tools) {
+		// The map was removed from the configuration: hand every tool back.
+		empty := map[string]client.ToolSetting{}
+		in.ToolSettings = &empty
 	}
 
 	if send(m.Auth, was.Auth) {
@@ -516,6 +643,14 @@ func (r *mcpServerResource) apply(ctx context.Context, s *client.McpServer, m *m
 	m.DisablePrompts = types.BoolValue(boolOr(ps.DisablePrompts, false))
 	m.AutoSyncTools = types.BoolValue(boolOr(ps.AutoSyncTools, false))
 	m.LocalMcp = types.BoolValue(boolOr(ps.LocalMcp, false))
+
+	// Only a configuration that manages tools reads them back, so a tool it
+	// lists that Willow couldn't apply yet shows as drift and is retried.
+	if isKnown(m.Tools) {
+		m.Tools = toolsState(ctx, s.ToolSettings, m.Tools, &diags)
+	} else {
+		m.Tools = types.MapNull(mcpServerToolType)
+	}
 	return diags
 }
 
@@ -581,18 +716,57 @@ func (r *mcpServerResource) Create(ctx context.Context, req resource.CreateReque
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	toolSettings := in.ToolSettings
+	in.ToolSettings = nil
 	slug, err := r.client.CreateMcpServer(ctx, in)
 	if err != nil {
 		resp.Diagnostics.AddError("Creating MCP server failed", err.Error())
 		return
+	}
+	if toolSettings != nil {
+		if err := r.client.UpdateMcpServer(ctx, slug, client.McpServerInput{ToolSettings: toolSettings}); err != nil {
+			// A failed create is replaced on the next apply, so take the
+			// server back and let that apply create it again.
+			delErr := r.takeBack(ctx, slug, plan.Status.ValueString())
+			if delErr == nil {
+				resp.Diagnostics.AddError("Setting the MCP server's tools failed",
+					fmt.Sprintf("%s. The new server was removed, so the next apply creates it again.", err))
+				return
+			}
+			resp.Diagnostics.AddError("Setting the MCP server's tools failed",
+				fmt.Sprintf("%s. Removing the new server failed too (%s); the next apply replaces it.", err, delErr))
+			plan.Slug = types.StringValue(slug)
+			resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
+			return
+		}
 	}
 	server, err := r.client.GetMcpServer(ctx, slug)
 	if err != nil {
 		resp.Diagnostics.AddError("Reading created MCP server failed", err.Error())
 		return
 	}
+	plannedTools := plan.Tools
 	resp.Diagnostics.Append(r.apply(ctx, server, &plan)...)
+	keepPlannedTools(plannedTools, &plan, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
+}
+
+// takeBack deletes a server this create just made, even when an interrupt
+// (Ctrl-C) is what made the create fail. Willow refuses to delete a published
+// server, so it is unpublished first.
+func (r *mcpServerResource) takeBack(ctx context.Context, slug, status string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), takeBackTimeout)
+	defer cancel()
+	if err := r.client.SetMcpServerStatus(ctx, slug, "draft"); err != nil {
+		if client.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if err := r.client.DeleteMcpServer(ctx, slug, status); err != nil && !client.IsNotFound(err) {
+		return err
+	}
+	return nil
 }
 
 func (r *mcpServerResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -648,7 +822,9 @@ func (r *mcpServerResource) Update(ctx context.Context, req resource.UpdateReque
 		resp.Diagnostics.AddError("Reading updated MCP server failed", err.Error())
 		return
 	}
+	plannedTools := plan.Tools
 	resp.Diagnostics.Append(r.apply(ctx, server, &plan)...)
+	keepPlannedTools(plannedTools, &plan, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 

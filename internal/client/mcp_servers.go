@@ -92,6 +92,15 @@ type McpServer struct {
 	OAuthOnGateway bool    `json:"oauth_on_gateway"`
 	// A published server has dashboard edits that aren't published yet.
 	DraftPending bool `json:"draft_pending"`
+	// What code sets for each tool: only the tools and fields it sets.
+	ToolSettings map[string]ToolSetting `json:"tool_settings"`
+}
+
+// ToolSetting is what the org sets for one tool. A field left out is not
+// managed; ForceApproval holds JSON null for "no approval", set explicitly.
+type ToolSetting struct {
+	Enabled       *bool           `json:"enabled,omitempty"`
+	ForceApproval json.RawMessage `json:"force_approval,omitempty"`
 }
 
 // McpServerInput is a create, or an update of only the fields it sets: Willow
@@ -116,6 +125,9 @@ type McpServerInput struct {
 	// a published server can't move to another one.
 	GatewayID      *string `json:"gateway_id,omitempty"`
 	OAuthOnGateway *bool   `json:"oauth_on_gateway,omitempty"`
+	// The complete tools map; nil leaves the tools to the dashboard. Only an
+	// update sends it: a new server has no tools until they are listed.
+	ToolSettings *map[string]ToolSetting `json:"tool_settings,omitempty"`
 }
 
 func (c *Client) GetMcpServer(ctx context.Context, slug string) (*McpServer, error) {
@@ -155,7 +167,7 @@ func (c *Client) UpdateMcpServer(ctx context.Context, slug string, in McpServerI
 // SetMcpServerStatus changes only the publication state.
 func (c *Client) SetMcpServerStatus(ctx context.Context, slug, status string) error {
 	return c.do(ctx, http.MethodPatch, "/api/mcp-servers", url.Values{"slug": {slug}},
-		map[string]string{"status": status}, nil)
+		map[string]string{"status": status, "managed_by": ManagedBy}, nil)
 }
 
 // DeleteMcpServer deletes the server, remembering status as the status it had
