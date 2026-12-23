@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework-jsontypes/jsontypes"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
@@ -37,6 +38,10 @@ var (
 func NewMcpServerResource() resource.Resource { return &mcpServerResource{} }
 
 type mcpServerResource struct{ client *client.Client }
+
+// republishTimeout bounds publishing a server again after a failed delete,
+// which an interrupt doesn't cancel.
+const republishTimeout = 15 * time.Second
 
 type mcpServerAuthModel struct {
 	Type          types.String         `tfsdk:"type"`
@@ -124,7 +129,8 @@ func (r *mcpServerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 	resp.Schema = schema.Schema{
 		Description: "An org-level MCP server: a custom (proxied) server, or a built-in connector server such as kubernetes. " +
 			"An attribute left out is not managed: the server keeps its current value, so settings made in the dashboard stay. " +
-			"Published servers are unpublished before they are destroyed.",
+			"Published servers are unpublished before they are destroyed; one with unpublished dashboard changes isn't " +
+			"destroyed until they are published or discarded.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:      true,
@@ -168,11 +174,12 @@ func (r *mcpServerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 				CustomType: jsontypes.NormalizedType{},
 				Optional:   true,
 				Computed:   true,
+				Sensitive:  true,
 				Description: "Required to create a custom server; leave out for a built-in connector server. " +
 					"The MCP server definition as JSON, the same shape as an mcp.json entry " +
 					"(for example jsonencode({ url = \"https://...\" }) or jsonencode({ command = \"npx\", args = [...] })). " +
-					"Willow returns credentials in it (env values, URL query values, secret arguments) redacted, " +
-					"so a credential changed outside Terraform is not detected.",
+					"It can hold credentials (env values, URL query values, secret arguments), so it is sensitive, " +
+					"and an imported server's credentials are kept in state. Prefer {{vault.NAME}} references.",
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"auth": schema.SingleNestedAttribute{
@@ -507,7 +514,7 @@ func (r *mcpServerResource) apply(ctx context.Context, s *client.McpServer, m *m
 	m.DisableTools = types.BoolValue(boolOr(ps.DisableTools, false))
 	m.DisableResources = types.BoolValue(boolOr(ps.DisableResources, false))
 	m.DisablePrompts = types.BoolValue(boolOr(ps.DisablePrompts, false))
-	m.AutoSyncTools = types.BoolValue(boolOr(ps.AutoSyncTools, true))
+	m.AutoSyncTools = types.BoolValue(boolOr(ps.AutoSyncTools, false))
 	m.LocalMcp = types.BoolValue(boolOr(ps.LocalMcp, false))
 	return diags
 }
@@ -620,6 +627,18 @@ func (r *mcpServerResource) Update(ctx context.Context, req resource.UpdateReque
 		return
 	}
 	slug := plan.Slug.ValueString()
+	if in.RequestSettings != nil && plan.Settings.IsUnknown() {
+		// Willow drops the settings a write leaves out (it keeps headers), so
+		// send its current ones; a masked value keeps the stored secret.
+		current, err := r.client.GetMcpServer(ctx, slug)
+		if err != nil {
+			resp.Diagnostics.AddError("Reading MCP server before update failed", err.Error())
+			return
+		}
+		if current.RequestSettings != nil {
+			in.RequestSettings.Settings = current.RequestSettings.Settings
+		}
+	}
 	if err := r.client.UpdateMcpServer(ctx, slug, in); err != nil {
 		resp.Diagnostics.AddError("Updating MCP server failed", err.Error())
 		return
@@ -650,13 +669,32 @@ func (r *mcpServerResource) Delete(ctx context.Context, req resource.DeleteReque
 	}
 	// Willow refuses to delete a published server.
 	if server.Status == "active" {
+		// Unpublishing merges a pending draft into the server, so publishing it
+		// again after a failed delete would release edits nobody published.
+		if server.DraftPending {
+			resp.Diagnostics.AddError("MCP server has unpublished changes",
+				fmt.Sprintf("MCP server %q has unpublished changes made in the dashboard. "+
+					"Publish or discard them there, then delete it again.", slug))
+			return
+		}
 		if err := r.client.SetMcpServerStatus(ctx, slug, "draft"); err != nil {
 			resp.Diagnostics.AddError("Unpublishing MCP server before delete failed", err.Error())
 			return
 		}
 	}
 	if err := r.client.DeleteMcpServer(ctx, slug, server.Status); err != nil && !client.IsNotFound(err) {
-		resp.Diagnostics.AddError("Deleting MCP server failed", err.Error())
+		detail := err.Error()
+		if server.Status == "active" {
+			// The server stays, so it goes back to serving users, even when an
+			// interrupt (Ctrl-C) is what made the delete fail.
+			pubCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), republishTimeout)
+			defer cancel()
+			// Not found means the delete went through after all.
+			if pubErr := r.client.SetMcpServerStatus(pubCtx, slug, "active"); pubErr != nil && !client.IsNotFound(pubErr) {
+				detail += fmt.Sprintf(". The server was unpublished first and publishing it again failed too (%s); it is a draft now", pubErr)
+			}
+		}
+		resp.Diagnostics.AddError("Deleting MCP server failed", detail)
 	}
 }
 
@@ -686,6 +724,32 @@ func (r *mcpServerResource) ModifyPlan(ctx context.Context, req resource.ModifyP
 		}
 	}
 	resp.Diagnostics.Append(r.planAuth(ctx, req, resp)...)
+	// Last, as it depends on whether anything else changes.
+	resp.Diagnostics.Append(r.planUnmanagedSecrets(ctx, req, resp)...)
+}
+
+// planUnmanagedSecrets has an update read back the headers and settings the
+// configuration leaves out, rather than send those in state: Willow masks
+// secret ones, so a secret kept in state can be out of date. A plan that
+// changes nothing else stays empty.
+func (r *mcpServerResource) planUnmanagedSecrets(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) diag.Diagnostics {
+	var diags diag.Diagnostics
+	if req.State.Raw.IsNull() || resp.Plan.Raw.Equal(req.State.Raw) {
+		return diags
+	}
+	for _, name := range []string{"headers", "settings"} {
+		var config, state types.Map
+		p := path.Root(name)
+		diags.Append(req.Config.GetAttribute(ctx, p, &config)...)
+		diags.Append(req.State.GetAttribute(ctx, p, &state)...)
+		if diags.HasError() {
+			return diags
+		}
+		if config.IsNull() && len(state.Elements()) > 0 {
+			diags.Append(resp.Plan.SetAttribute(ctx, p, types.MapUnknown(types.StringType))...)
+		}
+	}
+	return diags
 }
 
 // planTrimmed keeps the stored value of a string Willow trims when the

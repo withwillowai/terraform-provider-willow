@@ -18,6 +18,19 @@ import (
 
 var queryValueRE = regexp.MustCompile(`([?&][\w-]+=)[^&"]+`)
 
+var secretSettingRE = regexp.MustCompile(`(?i)key|token|secret|password|credential|authorization`)
+
+// isSecretSetting reports whether mcp-s-app returns a connector setting masked.
+func isSecretSetting(name string) bool {
+	switch name {
+	case "authorizationHost", "developmentCredentials":
+		return false
+	case "accessCode":
+		return true
+	}
+	return secretSettingRE.MatchString(name)
+}
+
 // fakeWillow mimics the Admin API behaviour the provider relies on: header
 // values come back masked, URL query values in mcp_proxy come back redacted,
 // names and descriptions are trimmed, toolkits are created as drafts, a
@@ -57,7 +70,20 @@ type fakeWillow struct {
 	groupGainsServerOnWrite bool
 	// denyToolkitPublish answers 403 to a toolkit status change.
 	denyToolkitPublish bool
-	srv                *httptest.Server
+	// serverNoAutoSyncDefault creates MCP servers without autoSyncTools, as
+	// db-service does for an org without the tool auto-update beta.
+	serverNoAutoSyncDefault bool
+	// plainSettings returns secret connector settings as stored, as mcp-s-app
+	// did before it masked them.
+	plainSettings bool
+	// failServerDelete answers 500 to an MCP server delete.
+	failServerDelete bool
+	// unpublishMergesDraft merges a pending draft into an MCP server as it is
+	// unpublished, as db-service does.
+	unpublishMergesDraft bool
+	// onServerDelete runs when an MCP server delete arrives.
+	onServerDelete func()
+	srv            *httptest.Server
 }
 
 const fakeToken = "wxt_test"
@@ -177,6 +203,16 @@ func (f *fakeWillow) mcpServers(w http.ResponseWriter, method, slug string, body
 					masked[k] = v
 				}
 			}
+			if settings, ok := rs["settings"].(map[string]any); ok {
+				ms := map[string]any{}
+				for k, v := range settings {
+					if !f.plainSettings && isSecretSetting(k) {
+						v = client.MaskedHeaderValue
+					}
+					ms[k] = v
+				}
+				masked["settings"] = ms
+			}
 			mh := []any{}
 			if hs, ok := rs["headers"].([]any); ok {
 				for _, h := range hs {
@@ -222,6 +258,9 @@ func (f *fakeWillow) mcpServers(w http.ResponseWriter, method, slug string, body
 		}
 		if rs["settings"] == nil {
 			rs["settings"] = map[string]any{}
+		}
+		if rs["proxySettings"] == nil && f.serverNoAutoSyncDefault {
+			rs["proxySettings"] = map[string]any{"disablePrompts": false, "disableResources": false, "disableTools": false, "localMcp": false}
 		}
 		if rs["proxySettings"] == nil {
 			rs["proxySettings"] = map[string]any{
@@ -282,6 +321,12 @@ func (f *fakeWillow) mcpServers(w http.ResponseWriter, method, slug string, body
 			writeJSON(w, 409, map[string]string{"code": "GATEWAY_LOCKED", "message": "a published MCP server can't move to another gateway"})
 			return
 		}
+		if draft, ok := s["draft"].(map[string]any); ok && f.unpublishMergesDraft && s["status"] == "active" && body["status"] == "draft" {
+			for k, v := range draft {
+				s[k] = v
+			}
+			delete(s, "draft")
+		}
 		for k, v := range body {
 			live := k == "status" || k == "managed_by" || k == "auth_settings" || k == "gateway_id" || k == "oauth_on_gateway" || k == "metadata"
 			if s["status"] == "active" && !publish && !live {
@@ -315,6 +360,13 @@ func (f *fakeWillow) mcpServers(w http.ResponseWriter, method, slug string, body
 			writeJSON(w, 409, map[string]string{"code": "INTEGRATION_PUBLISHED", "error": "Unpublish the MCP server before deleting it"})
 			return
 		}
+		if f.onServerDelete != nil {
+			f.onServerDelete()
+		}
+		if f.failServerDelete {
+			errJSON(w, 500, "Failed to delete MCP server")
+			return
+		}
 		delete(f.servers, slug)
 		writeJSON(w, 200, map[string]string{"message": "deleted"})
 	}
@@ -342,6 +394,14 @@ func patchRequestSettings(prev, next any, replace bool) any {
 			continue
 		}
 		out[k] = v
+	}
+	if settings, ok := sent["settings"].(map[string]any); ok {
+		storedSettings, _ := stored["settings"].(map[string]any)
+		for k, v := range settings {
+			if sv, ok := storedSettings[k]; ok && v == client.MaskedHeaderValue {
+				settings[k] = sv
+			}
+		}
 	}
 	if ps, ok := sent["proxySettings"].(map[string]any); ok {
 		merged := map[string]any{}

@@ -90,6 +90,8 @@ type McpServer struct {
 	// The run gateway the server is pinned to; nil is the organization default.
 	GatewayID      *string `json:"gateway_id"`
 	OAuthOnGateway bool    `json:"oauth_on_gateway"`
+	// A published server has dashboard edits that aren't published yet.
+	DraftPending bool `json:"draft_pending"`
 }
 
 // McpServerInput is a create, or an update of only the fields it sets: Willow

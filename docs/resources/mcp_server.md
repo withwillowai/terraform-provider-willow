@@ -3,12 +3,12 @@
 page_title: "willow_mcp_server Resource - willow"
 subcategory: ""
 description: |-
-  An org-level MCP server: a custom (proxied) server, or a built-in connector server such as kubernetes. An attribute left out is not managed: the server keeps its current value, so settings made in the dashboard stay. Published servers are unpublished before they are destroyed.
+  An org-level MCP server: a custom (proxied) server, or a built-in connector server such as kubernetes. An attribute left out is not managed: the server keeps its current value, so settings made in the dashboard stay. Published servers are unpublished before they are destroyed; one with unpublished dashboard changes isn't destroyed until they are published or discarded.
 ---
 
 # willow_mcp_server (Resource)
 
-An org-level MCP server: a custom (proxied) server, or a built-in connector server such as kubernetes. An attribute left out is not managed: the server keeps its current value, so settings made in the dashboard stay. Published servers are unpublished before they are destroyed.
+An org-level MCP server: a custom (proxied) server, or a built-in connector server such as kubernetes. An attribute left out is not managed: the server keeps its current value, so settings made in the dashboard stay. Published servers are unpublished before they are destroyed; one with unpublished dashboard changes isn't destroyed until they are published or discarded.
 
 ## Example Usage
 
@@ -113,7 +113,7 @@ import {
 - `auth` (Attributes) How users authenticate to the upstream server. Left out, the server keeps the sign-in it has, with its secrets; set type = "none" to remove it. Required to create a built-in connector server: apiKey, or none for a connector without sign-in. Changing the type drops the old type's settings and secrets, and users sign in again. (see [below for nested schema](#nestedatt--auth))
 - `auto_sync_tools` (Boolean) Keep the tool list in sync with the upstream server (custom server). Left out, Willow keeps its current value, including one set in the dashboard.
 - `base_url` (String) Base URL of a built-in connector server's upstream API. Left out, Willow keeps its current value, including one set in the dashboard.
-- `config` (String) Required to create a custom server; leave out for a built-in connector server. The MCP server definition as JSON, the same shape as an mcp.json entry (for example jsonencode({ url = "https://..." }) or jsonencode({ command = "npx", args = [...] })). Willow returns credentials in it (env values, URL query values, secret arguments) redacted, so a credential changed outside Terraform is not detected.
+- `config` (String, Sensitive) Required to create a custom server; leave out for a built-in connector server. The MCP server definition as JSON, the same shape as an mcp.json entry (for example jsonencode({ url = "https://..." }) or jsonencode({ command = "npx", args = [...] })). It can hold credentials (env values, URL query values, secret arguments), so it is sensitive, and an imported server's credentials are kept in state. Prefer {{vault.NAME}} references.
 - `connector` (String) The server's connector: proxy-mcp for a custom server, or a built-in connector such as kubernetes. Set it to create a built-in connector server. Changing it replaces the server.
 - `description` (String) Description; set "" to clear it. Willow trims surrounding whitespace. Left out, Willow keeps its current value, including one set in the dashboard.
 - `disable_prompts` (Boolean) Hide the server's prompts (custom server). Left out, Willow keeps its current value, including one set in the dashboard.
