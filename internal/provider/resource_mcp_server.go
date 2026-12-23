@@ -302,7 +302,7 @@ func (r *mcpServerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 					"read-only; every tool and attribute it leaves out is set in the dashboard. Tool names, descriptions and schemas are " +
 					"never set here: they keep following the upstream server or Willow's catalog. Removing a tool from the map hands it " +
 					"back to the dashboard with its current value. A tool the server doesn't list yet (such as on a new server) gives a " +
-					"warning and is applied on a later apply, once the server has it. Left out, Terraform doesn't manage tools.",
+					"warning, and Willow applies its settings when the server first lists it. Left out, Terraform doesn't manage tools.",
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
 						"enabled": schema.BoolAttribute{
@@ -396,8 +396,8 @@ func keepPlannedTools(planned types.Map, m *mcpServerModel, diags *diag.Diagnost
 	}
 	sort.Strings(missing)
 	diags.AddAttributeWarning(path.Root("tools"), "Some tool settings are not applied yet",
-		fmt.Sprintf("MCP server %q doesn't list these tools: %s. Check their names. If the server is new, apply again "+
-			"once Willow has listed its tools; a self-hosted Willow may need an update to support tools.",
+		fmt.Sprintf("MCP server %q doesn't list these tools: %s. Check their names. If the server is new, "+
+			"Willow applies these settings when it first lists the tools; a self-hosted Willow may need an update to support tools.",
 			m.Slug.ValueString(), strings.Join(missing, ", ")))
 }
 
