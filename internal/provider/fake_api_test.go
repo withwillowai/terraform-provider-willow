@@ -18,8 +18,18 @@ import (
 
 var queryValueRE = regexp.MustCompile(`([?&][\w-]+=)[^&"]+`)
 
-// secretSettingRE names the connector settings mcp-s-app returns masked.
 var secretSettingRE = regexp.MustCompile(`(?i)key|token|secret|password|credential|authorization`)
+
+// isSecretSetting reports whether mcp-s-app returns a connector setting masked.
+func isSecretSetting(name string) bool {
+	switch name {
+	case "authorizationHost", "developmentCredentials":
+		return false
+	case "accessCode":
+		return true
+	}
+	return secretSettingRE.MatchString(name)
+}
 
 // fakeWillow mimics the Admin API behaviour the provider relies on: header
 // values come back masked, URL query values in mcp_proxy come back redacted,
@@ -63,6 +73,9 @@ type fakeWillow struct {
 	// serverNoAutoSyncDefault creates MCP servers without autoSyncTools, as
 	// db-service does for an org without the tool auto-update beta.
 	serverNoAutoSyncDefault bool
+	// plainSettings returns secret connector settings as stored, as mcp-s-app
+	// did before it masked them.
+	plainSettings bool
 	// failServerDelete answers 500 to an MCP server delete.
 	failServerDelete bool
 	srv              *httptest.Server
@@ -188,7 +201,7 @@ func (f *fakeWillow) mcpServers(w http.ResponseWriter, method, slug string, body
 			if settings, ok := rs["settings"].(map[string]any); ok {
 				ms := map[string]any{}
 				for k, v := range settings {
-					if secretSettingRE.MatchString(k) {
+					if !f.plainSettings && isSecretSetting(k) {
 						v = client.MaskedHeaderValue
 					}
 					ms[k] = v

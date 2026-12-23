@@ -621,6 +621,18 @@ func (r *mcpServerResource) Update(ctx context.Context, req resource.UpdateReque
 		return
 	}
 	slug := plan.Slug.ValueString()
+	if in.RequestSettings != nil && plan.Settings.IsUnknown() {
+		// Willow drops the settings a write leaves out, so send its current
+		// ones; a masked value keeps the stored secret.
+		current, err := r.client.GetMcpServer(ctx, slug)
+		if err != nil {
+			resp.Diagnostics.AddError("Reading MCP server before update failed", err.Error())
+			return
+		}
+		if current.RequestSettings != nil {
+			in.RequestSettings.Settings = current.RequestSettings.Settings
+		}
+	}
 	if err := r.client.UpdateMcpServer(ctx, slug, in); err != nil {
 		resp.Diagnostics.AddError("Updating MCP server failed", err.Error())
 		return
@@ -694,6 +706,28 @@ func (r *mcpServerResource) ModifyPlan(ctx context.Context, req resource.ModifyP
 		}
 	}
 	resp.Diagnostics.Append(r.planAuth(ctx, req, resp)...)
+	// Last, as it depends on whether anything else changes.
+	resp.Diagnostics.Append(r.planUnmanagedSettings(ctx, req, resp)...)
+}
+
+// planUnmanagedSettings has an update read back the settings the configuration
+// leaves out, rather than keep those in state: Willow masks secret ones, so a
+// secret saved in state before it did can be out of date. A plan that changes
+// nothing else stays empty.
+func (r *mcpServerResource) planUnmanagedSettings(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) diag.Diagnostics {
+	var diags diag.Diagnostics
+	if req.State.Raw.IsNull() || resp.Plan.Raw.Equal(req.State.Raw) {
+		return diags
+	}
+	var config, state types.Map
+	p := path.Root("settings")
+	diags.Append(req.Config.GetAttribute(ctx, p, &config)...)
+	diags.Append(req.State.GetAttribute(ctx, p, &state)...)
+	if diags.HasError() || !config.IsNull() || len(state.Elements()) == 0 {
+		return diags
+	}
+	diags.Append(resp.Plan.SetAttribute(ctx, p, types.MapUnknown(types.StringType))...)
+	return diags
 }
 
 // planTrimmed keeps the stored value of a string Willow trims when the

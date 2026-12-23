@@ -11,6 +11,7 @@ import (
 	rschema "github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	tfresource "github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/withwillowai/terraform-provider-willow/internal/client"
 )
 
 func plainServerConfig(f *fakeWillow, extra string) string {
@@ -87,6 +88,68 @@ func TestAccMcpServerDashboardSecretSettingKept(t *testing.T) {
 				),
 			},
 			{Config: plainServerConfig(f, `timeout_ms = 1000`), PlanOnly: true},
+		},
+	})
+}
+
+// A dashboard secret saved in state before Willow masked it must not overwrite
+// one rotated since, and the next update takes it out of state.
+func TestAccMcpServerStaleSecretSettingNotSent(t *testing.T) {
+	f := newFakeWillow(t)
+	f.plainSettings = true
+	setSettings := func(apiKey, region string) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.servers["s"]["request_settings"].(map[string]any)["settings"] = map[string]any{"apiKey": apiKey, "region": region}
+	}
+	stored := func(apiKey, region string) tfresource.TestCheckFunc {
+		return storedServer(f, "s", func(s map[string]any) error {
+			settings, _ := s["request_settings"].(map[string]any)["settings"].(map[string]any)
+			if settings["apiKey"] != apiKey || settings["region"] != region {
+				return fmt.Errorf("stored settings = %v, want %s and %s", settings, apiKey, region)
+			}
+			return nil
+		})
+	}
+	const apiKey = "settings.apiKey"
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: protoV6ProviderFactories,
+		Steps: []tfresource.TestStep{
+			{Config: plainServerConfig(f, ``)},
+			{
+				PreConfig: func() { setSettings("old-key", "eu") },
+				Config:    plainServerConfig(f, `timeout_ms = 500`),
+				Check:     tfresource.TestCheckResourceAttr("willow_mcp_server.s", apiKey, "old-key"),
+			},
+			{
+				PreConfig: func() { f.plainSettings = false },
+				Config:    plainServerConfig(f, `timeout_ms = 500`),
+				PlanOnly:  true,
+			},
+			{
+				PreConfig: func() { setSettings("rotated-key", "us") },
+				Config:    plainServerConfig(f, `timeout_ms = 1000`),
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					stored("rotated-key", "us"),
+					tfresource.TestCheckResourceAttr("willow_mcp_server.s", apiKey, client.MaskedHeaderValue),
+					tfresource.TestCheckResourceAttr("willow_mcp_server.s", "settings.region", "us"),
+				),
+			},
+			{Config: plainServerConfig(f, `timeout_ms = 1000`), PlanOnly: true},
+			// A secret the configuration sets is still written and kept in state.
+			{
+				Config: plainServerConfig(f, `settings = { apiKey = "tf-key", region = "us" }`),
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					stored("tf-key", "us"),
+					tfresource.TestCheckResourceAttr("willow_mcp_server.s", apiKey, "tf-key"),
+				),
+			},
+			// Handed back to the dashboard and rotated there, it isn't sent again.
+			{
+				PreConfig: func() { setSettings("dashboard-key", "us") },
+				Config:    plainServerConfig(f, `timeout_ms = 2000`),
+				Check:     stored("dashboard-key", "us"),
+			},
 		},
 	})
 }
