@@ -129,6 +129,7 @@ import {
 - `settings` (Map of String, Sensitive) Connector settings. Secret-named values may be returned masked, like secret headers. Left out, Willow keeps its current value, including one set in the dashboard.
 - `status` (String) active (published to users) or draft. A new server is created as a draft unless this says active; a server replaced under the same slug, such as on a gateway move, keeps its status, while a new slug creates a draft. Left out, Willow keeps its current value, including one set in the dashboard.
 - `timeout_ms` (Number) How long a tool call may go silent, in ms (max 600000). Left out, Willow keeps its current value, including one set in the dashboard.
+- `tools` (Attributes Map) What the organization sets for tools, by tool slug. Terraform owns each attribute it sets, and the dashboard shows it read-only; every tool and attribute it leaves out is set in the dashboard. Tool names, descriptions and schemas are never set here: they keep following the upstream server or Willow's catalog. Removing a tool from the map hands it back to the dashboard with its current value. A tool the server doesn't list yet (such as on a new server) is applied on a later apply, once the server has it. Left out, Terraform doesn't manage tools. (see [below for nested schema](#nestedatt--tools))
 
 ### Read-Only
 
@@ -151,6 +152,15 @@ Optional:
 - `howto_markdown` (String) Instructions shown to users (proxy-api-key). Left out, Willow keeps its current value, including one set in the dashboard.
 - `scopes` (List of String) OAuth scopes requested at sign-in (proxy-oauth); set [] to clear them. With no scopes, Willow requests the scopes the server advertises. Left out, Willow keeps its current value, including one set in the dashboard.
 - `token_url` (String) OAuth token URL (proxy-oauth). Left out, Willow keeps its current value, including one set in the dashboard.
+
+
+<a id="nestedatt--tools"></a>
+### Nested Schema for `tools`
+
+Optional:
+
+- `enabled` (Boolean) Whether users can call the tool.
+- `force_approval` (String) Approval each call needs: user, admin, or none.
 
 ## Import
 
