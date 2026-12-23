@@ -78,7 +78,12 @@ type fakeWillow struct {
 	plainSettings bool
 	// failServerDelete answers 500 to an MCP server delete.
 	failServerDelete bool
-	srv              *httptest.Server
+	// unpublishMergesDraft merges a pending draft into an MCP server as it is
+	// unpublished, as db-service does.
+	unpublishMergesDraft bool
+	// onServerDelete runs when an MCP server delete arrives.
+	onServerDelete func()
+	srv            *httptest.Server
 }
 
 const fakeToken = "wxt_test"
@@ -316,6 +321,12 @@ func (f *fakeWillow) mcpServers(w http.ResponseWriter, method, slug string, body
 			writeJSON(w, 409, map[string]string{"code": "GATEWAY_LOCKED", "message": "a published MCP server can't move to another gateway"})
 			return
 		}
+		if draft, ok := s["draft"].(map[string]any); ok && f.unpublishMergesDraft && s["status"] == "active" && body["status"] == "draft" {
+			for k, v := range draft {
+				s[k] = v
+			}
+			delete(s, "draft")
+		}
 		for k, v := range body {
 			live := k == "status" || k == "managed_by" || k == "auth_settings" || k == "gateway_id" || k == "oauth_on_gateway" || k == "metadata"
 			if s["status"] == "active" && !publish && !live {
@@ -348,6 +359,9 @@ func (f *fakeWillow) mcpServers(w http.ResponseWriter, method, slug string, body
 		if s["status"] == "active" {
 			writeJSON(w, 409, map[string]string{"code": "INTEGRATION_PUBLISHED", "error": "Unpublish the MCP server before deleting it"})
 			return
+		}
+		if f.onServerDelete != nil {
+			f.onServerDelete()
 		}
 		if f.failServerDelete {
 			errJSON(w, 500, "Failed to delete MCP server")

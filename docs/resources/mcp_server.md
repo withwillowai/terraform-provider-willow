@@ -3,12 +3,12 @@
 page_title: "willow_mcp_server Resource - willow"
 subcategory: ""
 description: |-
-  An org-level MCP server: a custom (proxied) server, or a built-in connector server such as kubernetes. An attribute left out is not managed: the server keeps its current value, so settings made in the dashboard stay. Published servers are unpublished before they are destroyed.
+  An org-level MCP server: a custom (proxied) server, or a built-in connector server such as kubernetes. An attribute left out is not managed: the server keeps its current value, so settings made in the dashboard stay. Published servers are unpublished before they are destroyed; one with unpublished dashboard changes isn't destroyed until they are published or discarded.
 ---
 
 # willow_mcp_server (Resource)
 
-An org-level MCP server: a custom (proxied) server, or a built-in connector server such as kubernetes. An attribute left out is not managed: the server keeps its current value, so settings made in the dashboard stay. Published servers are unpublished before they are destroyed.
+An org-level MCP server: a custom (proxied) server, or a built-in connector server such as kubernetes. An attribute left out is not managed: the server keeps its current value, so settings made in the dashboard stay. Published servers are unpublished before they are destroyed; one with unpublished dashboard changes isn't destroyed until they are published or discarded.
 
 ## Example Usage
 

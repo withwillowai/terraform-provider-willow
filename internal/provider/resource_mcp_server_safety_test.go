@@ -7,8 +7,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	rschema "github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	tfresource "github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/withwillowai/terraform-provider-willow/internal/client"
@@ -189,4 +192,92 @@ func TestAccMcpServerFailedDeleteKeepsServerPublished(t *testing.T) {
 			},
 		},
 	})
+}
+
+// Unpublishing merges a pending dashboard draft into the server, so a delete
+// stops before it: publishing again would release edits nobody published.
+func TestAccMcpServerDeleteStopsOnPendingDraft(t *testing.T) {
+	f := newFakeWillow(t)
+	f.unpublishMergesDraft = true
+	kept := plainServerConfig(f, `status = "active"`)
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: protoV6ProviderFactories,
+		Steps: []tfresource.TestStep{
+			{Config: kept},
+			{
+				PreConfig: func() {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					f.servers["s"]["draft"] = map[string]any{"description": "unreviewed"}
+					f.failServerDelete = true
+				},
+				Config:      providerBlock(f),
+				ExpectError: regexp.MustCompile(`has unpublished changes`),
+			},
+			{
+				Config: kept,
+				Check: storedServer(f, "s", func(s map[string]any) error {
+					if s["status"] != "active" || s["description"] == "unreviewed" || s["draft"] == nil {
+						return fmt.Errorf("status = %v, description = %v, draft = %v", s["status"], s["description"], s["draft"])
+					}
+					return nil
+				}),
+			},
+			{
+				// Discarded in the dashboard, the draft no longer blocks the delete.
+				PreConfig: func() {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					delete(f.servers["s"], "draft")
+					f.failServerDelete = false
+				},
+				Config: providerBlock(f),
+				Check: func(*terraform.State) error {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					if _, ok := f.servers["s"]; ok {
+						return fmt.Errorf("the server wasn't deleted")
+					}
+					return nil
+				},
+			},
+		},
+	})
+}
+
+// Ctrl-C during the delete cancels its context; the server is still published
+// again.
+func TestMcpServerInterruptedDeleteKeepsServerPublished(t *testing.T) {
+	f := newFakeWillow(t)
+	f.servers["s"] = map[string]any{"id": newID(), "slug": "s", "name": "S", "status": "active"}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.onServerDelete = cancel
+	f.failServerDelete = true
+
+	c, err := client.New(f.srv.URL, fakeToken, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &mcpServerResource{client: c}
+	var schemaResp resource.SchemaResponse
+	r.Schema(ctx, resource.SchemaRequest{}, &schemaResp)
+	state := tfsdk.State{
+		Schema: schemaResp.Schema,
+		Raw:    tftypes.NewValue(schemaResp.Schema.Type().TerraformType(ctx), nil),
+	}
+	if diags := state.SetAttribute(ctx, path.Root("slug"), "s"); diags.HasError() {
+		t.Fatal(diags)
+	}
+	resp := resource.DeleteResponse{State: state}
+	r.Delete(ctx, resource.DeleteRequest{State: state}, &resp)
+
+	if ctx.Err() == nil || !resp.Diagnostics.HasError() {
+		t.Fatalf("the delete wasn't interrupted: %v", resp.Diagnostics)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.servers["s"]["status"] != "active" {
+		t.Fatalf("after an interrupted delete the server is %v", f.servers["s"]["status"])
+	}
 }

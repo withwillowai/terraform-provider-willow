@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework-jsontypes/jsontypes"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
@@ -37,6 +38,10 @@ var (
 func NewMcpServerResource() resource.Resource { return &mcpServerResource{} }
 
 type mcpServerResource struct{ client *client.Client }
+
+// republishTimeout bounds publishing a server again after a failed delete,
+// which an interrupt doesn't cancel.
+const republishTimeout = 15 * time.Second
 
 type mcpServerAuthModel struct {
 	Type          types.String         `tfsdk:"type"`
@@ -124,7 +129,8 @@ func (r *mcpServerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 	resp.Schema = schema.Schema{
 		Description: "An org-level MCP server: a custom (proxied) server, or a built-in connector server such as kubernetes. " +
 			"An attribute left out is not managed: the server keeps its current value, so settings made in the dashboard stay. " +
-			"Published servers are unpublished before they are destroyed.",
+			"Published servers are unpublished before they are destroyed; one with unpublished dashboard changes isn't " +
+			"destroyed until they are published or discarded.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:      true,
@@ -663,6 +669,14 @@ func (r *mcpServerResource) Delete(ctx context.Context, req resource.DeleteReque
 	}
 	// Willow refuses to delete a published server.
 	if server.Status == "active" {
+		// Unpublishing merges a pending draft into the server, so publishing it
+		// again after a failed delete would release edits nobody published.
+		if server.DraftPending {
+			resp.Diagnostics.AddError("MCP server has unpublished changes",
+				fmt.Sprintf("MCP server %q has unpublished changes made in the dashboard. "+
+					"Publish or discard them there, then delete it again.", slug))
+			return
+		}
 		if err := r.client.SetMcpServerStatus(ctx, slug, "draft"); err != nil {
 			resp.Diagnostics.AddError("Unpublishing MCP server before delete failed", err.Error())
 			return
@@ -671,8 +685,12 @@ func (r *mcpServerResource) Delete(ctx context.Context, req resource.DeleteReque
 	if err := r.client.DeleteMcpServer(ctx, slug, server.Status); err != nil && !client.IsNotFound(err) {
 		detail := err.Error()
 		if server.Status == "active" {
-			// The server stays, so it goes back to serving users.
-			if pubErr := r.client.SetMcpServerStatus(ctx, slug, "active"); pubErr != nil {
+			// The server stays, so it goes back to serving users, even when an
+			// interrupt (Ctrl-C) is what made the delete fail.
+			pubCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), republishTimeout)
+			defer cancel()
+			// Not found means the delete went through after all.
+			if pubErr := r.client.SetMcpServerStatus(pubCtx, slug, "active"); pubErr != nil && !client.IsNotFound(pubErr) {
 				detail += fmt.Sprintf(". The server was unpublished first and publishing it again failed too (%s); it is a draft now", pubErr)
 			}
 		}
