@@ -51,7 +51,7 @@ resource "willow_gateway" "edge" {
 
 ### Read-Only
 
-- `auth_secret` (String, Sensitive) Secret your run service authenticates with (AUTH_SECRET in its webrix-secrets Kubernetes secret). Willow returns it only on create, so it is null after terraform import; use terraform apply -replace to issue a new one.
+- `auth_secret` (String, Sensitive) Secret your run service authenticates with (AUTH_SECRET in its webrix-secrets Kubernetes secret). Willow returns it only on create, so it is null after terraform import. For a new one, use Rotate Secret in Admin Settings > Gateways: it keeps the gateway, but Terraform doesn't see the new secret and keeps the old value here, so set it on your run service yourself. terraform apply -replace also issues one, by replacing the gateway: set default = true first if it is the organization default (for a tunnel the plan can't check this), and the plan stops if a willow_mcp_server names it in gateway_id.
 - `id` (String) The ID of this resource.
 
 ## Import

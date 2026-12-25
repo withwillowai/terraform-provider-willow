@@ -841,7 +841,8 @@ func (r *mcpServerResource) planGateway(ctx context.Context, req resource.Modify
 			"The server runs on a gateway, and gateway_id names one that is still being created or replaced "+
 				"(changing a willow_gateway's url replaces it). Moving a server to another gateway replaces the server "+
 				"and users connect again, so it doesn't happen as a side effect. To move it, add the new willow_gateway "+
-				"and apply it first (terraform apply -target), then point gateway_id at it.")
+				"and apply it first (terraform apply -target), then point gateway_id at it. If you are replacing the gateway "+
+				"for a new auth_secret, use Rotate Secret in Admin Settings > Gateways instead: it keeps the gateway.")
 		return diags
 	}
 	if stateGateway.IsNull() && !configGateway.IsUnknown() && r.client != nil {
