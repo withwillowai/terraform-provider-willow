@@ -100,7 +100,8 @@ func (r *gatewayResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				},
 				Description: "URL of the run service you host, such as https://mcp.example.com. For a tunnel, the URL Willow hosts. " +
 					"Changing it replaces the gateway. The plan stops when the gateway is the organization default and default = true " +
-					"isn't set, or when a willow_mcp_server names it in gateway_id.",
+					"isn't set, or when a willow_mcp_server names it in gateway_id. The new gateway doesn't keep the old one's " +
+					"encryption key settings: set them again in Admin Settings > Gateways before saving credentials.",
 			},
 			"isolated": schema.BoolAttribute{
 				Optional: true, Computed: true, Default: booldefault.StaticBool(false),
@@ -339,7 +340,9 @@ func (r *gatewayResource) planReplacedDefault(ctx context.Context, id string) di
 			"This change replaces the gateway, and it is the organization's default run gateway. Deleting it moves "+
 				"the default to another gateway, so servers and agents that don't name a gateway would run elsewhere. "+
 				"Set default = true to make the new gateway the default. When the url changes, also set "+
-				"lifecycle { create_before_destroy = true }, or they run elsewhere until the new gateway is created.")
+				"lifecycle { create_before_destroy = true }, or they run elsewhere until the new gateway is created. "+
+				"The new gateway doesn't keep this one's encryption key settings: set them again in Admin Settings > "+
+				"Gateways before saving credentials.")
 	}
 	return diags
 }
@@ -361,8 +364,8 @@ func (r *gatewayResource) planRecreatedDefault(ctx context.Context, url string) 
 				"The organization's default run gateway already has this url. Replacing it moves the default to another "+
 					"gateway, so servers and agents that don't name a gateway would run elsewhere. For a new auth_secret, "+
 					"use Rotate Secret in Admin Settings > Gateways, which keeps the gateway. To replace it anyway, set "+
-					"default = true; they run elsewhere until the new gateway is created. If the gateway isn't in this "+
-					"Terraform state, import it instead.")
+					"default = true; they run elsewhere until the new gateway is created, and it doesn't keep this one's "+
+					"encryption key settings. If the gateway isn't in this Terraform state, import it instead.")
 		}
 	}
 	return diags
