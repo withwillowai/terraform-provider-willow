@@ -47,11 +47,11 @@ resource "willow_gateway" "edge" {
 - `isolated` (Boolean) The url only resolves inside your network, so Willow never calls it. Admin-time features that call the gateway (tool listing, guard testing) are unavailable.
 - `label` (String) Name shown in Admin Settings > Gateways; set "" to clear it. Left out, Willow keeps its current value, including one set in the dashboard.
 - `tunnel` (Boolean) Create a Willow Tunnel. Willow hosts the URL and your run service connects out to it with auth_secret. Conflicts with url.
-- `url` (String) URL of the run service you host, such as https://mcp.example.com. For a tunnel, the URL Willow hosts.
+- `url` (String) URL of the run service you host, such as https://mcp.example.com. For a tunnel, the URL Willow hosts. Changing it replaces the gateway. The plan stops when the gateway is the organization default and default = true isn't set, or when a willow_mcp_server names it in gateway_id. The new gateway doesn't keep the old one's encryption key settings: set them again in Admin Settings > Gateways before saving credentials.
 
 ### Read-Only
 
-- `auth_secret` (String, Sensitive) Secret your run service authenticates with (AUTH_SECRET in its webrix-secrets Kubernetes secret). Willow returns it only on create, so it is null after terraform import; use terraform apply -replace to issue a new one.
+- `auth_secret` (String, Sensitive) Secret your run service authenticates with (AUTH_SECRET in its webrix-secrets Kubernetes secret). Willow returns it only on create, so it is null after terraform import. For a new one, use Rotate Secret in Admin Settings > Gateways: it keeps the gateway, but Terraform doesn't see the new secret and keeps the old value here, so set it on your run service yourself. terraform apply -replace also issues one, by replacing the gateway: set default = true first if it is the organization default (for a tunnel the plan can't check this), and the plan stops if a willow_mcp_server names it in gateway_id.
 - `id` (String) The ID of this resource.
 
 ## Import

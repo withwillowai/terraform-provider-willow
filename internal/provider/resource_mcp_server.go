@@ -266,7 +266,9 @@ func (r *mcpServerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 				Description: "ID of the run gateway the server runs on, such as willow_gateway.prod.id. " +
 					"Left out, the server keeps the gateway it has: the organization default for a new server. " +
 					"The server's secrets are encrypted for its gateway, so moving it to another gateway replaces the server, " +
-					"and users connect again. Setting the gateway a server already runs on, such as the default, changes it in place.",
+					"and users connect again. Setting the gateway a server already runs on, such as the default, changes it in place. " +
+					"For a server that already has a gateway_id, the plan stops when gateway_id names a gateway being created or replaced, " +
+					"so the server isn't replaced as a side effect. A server without one is replaced.",
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"oauth_on_gateway": schema.BoolAttribute{
@@ -896,6 +898,16 @@ func (r *mcpServerResource) planGateway(ctx context.Context, req resource.Modify
 	diags.Append(req.Config.GetAttribute(ctx, path.Root("gateway_id"), &configGateway)...)
 	diags.Append(req.State.GetAttribute(ctx, path.Root("gateway_id"), &stateGateway)...)
 	if diags.HasError() || configGateway.IsNull() || configGateway.Equal(stateGateway) {
+		return diags
+	}
+	if configGateway.IsUnknown() && !stateGateway.IsNull() {
+		diags.AddAttributeError(path.Root("gateway_id"), "Gateway not known until apply",
+			"The server runs on a gateway, and gateway_id names one that is still being created or replaced "+
+				"(changing a willow_gateway's url replaces it). Moving a server to another gateway replaces the server "+
+				"and users connect again, so it doesn't happen as a side effect. To move it, add the new willow_gateway "+
+				"as a second resource and apply it first, then point gateway_id at it. Don't use terraform apply -target on a "+
+				"gateway being replaced: it is deleted while the server still points at it. If you are replacing the gateway "+
+				"for a new auth_secret, use Rotate Secret in Admin Settings > Gateways instead: it keeps the gateway.")
 		return diags
 	}
 	if stateGateway.IsNull() && !configGateway.IsUnknown() && r.client != nil {
