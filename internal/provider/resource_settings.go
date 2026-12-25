@@ -152,7 +152,8 @@ func NewSSOResource() resource.Resource {
 					PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 				},
 				"enforce_sso": keptBool("Require every admin to sign in with SSO. Needs a type other than default; " +
-					"type = \"default\" turns it off unless this says otherwise."),
+					"type = \"default\" turns it off unless this says otherwise. While it is on, switching type without the new " +
+					"provider's oauth_config is refused, since no admin could sign in."),
 			},
 		},
 		modifyPlan: func(ctx context.Context, _ *client.Client, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
@@ -173,6 +174,14 @@ func NewSSOResource() resource.Resource {
 			if !planType.Equal(stateType) {
 				// Another provider's settings don't carry over.
 				unknownWhereUnset(ctx, req, resp, map[string]attr.Value{"oauth_config": jsontypes.NewNormalizedUnknown()})
+				var oauthConfig jsontypes.Normalized
+				var enforce types.Bool
+				resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("oauth_config"), &oauthConfig)...)
+				resp.Diagnostics.Append(resp.Plan.GetAttribute(ctx, path.Root("enforce_sso"), &enforce)...)
+				if oauthConfig.IsNull() && enforce.ValueBool() && planType.ValueString() != "default" {
+					resp.Diagnostics.AddAttributeError(path.Root("oauth_config"), "SSO would lock admins out",
+						ssoLockoutDetail(planType.ValueString()))
+				}
 			}
 		},
 		put: func(ctx context.Context, c *client.Client, plan, _ *ssoModel) diag.Diagnostics {
@@ -195,6 +204,11 @@ func NewSSOResource() resource.Resource {
 			config, err := mergeJSONObject(stored, rawJSON(plan.OAuthConfig))
 			if err != nil {
 				return apiErr("Invalid oauth_config", err)
+			}
+			if enforce && plan.Type.ValueString() != "default" && isEmptyObject(config) {
+				var diags diag.Diagnostics
+				diags.AddAttributeError(path.Root("oauth_config"), "SSO would lock admins out", ssoLockoutDetail(plan.Type.ValueString()))
+				return diags
 			}
 			got, err := c.PutSSO(ctx, client.SSO{
 				Provider:    plan.Type.ValueString(),
@@ -220,6 +234,11 @@ func NewSSOResource() resource.Resource {
 			return err
 		},
 	}
+}
+
+func ssoLockoutDetail(typ string) string {
+	return fmt.Sprintf("SSO is enforced, and switching to %s starts its settings from nothing, so no admin could sign in. "+
+		"Set oauth_config for %s, or set enforce_sso = false.", typ, typ)
 }
 
 func applySSO(got *client.SSO, m *ssoModel) {

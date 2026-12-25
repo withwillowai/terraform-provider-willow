@@ -2,6 +2,7 @@ package provider
 
 import (
 	"fmt"
+	"regexp"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -254,6 +255,7 @@ resource "willow_sso" "this" {
 }
 `, body)
 	}
+	azure := "type = \"azure\"\n  oauth_config = jsonencode({ clientId = \"az\" })"
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: protoV6ProviderFactories,
 		Steps: []resource.TestStep{
@@ -265,16 +267,16 @@ resource "willow_sso" "this" {
 				ImportStatePersist: true,
 			},
 			{
-				Config: config(`type = "azure"`),
+				Config: config(azure),
 				Check: storedSetting(f, authPath, func(s map[string]any) error {
 					oc, _ := s["oauth_config"].(map[string]any)
-					if s["provider"] != "azure" || oc["issuer"] != nil || oc["clientSecret"] != nil {
+					if s["provider"] != "azure" || oc["clientId"] != "az" || oc["issuer"] != nil || oc["clientSecret"] != nil {
 						return fmt.Errorf("stored auth = %v", s)
 					}
 					return nil
 				}),
 			},
-			{Config: config(`type = "azure"`), PlanOnly: true},
+			{Config: config(azure), PlanOnly: true},
 			{
 				Config: config(`type = "default"`),
 				Check: storedSetting(f, authPath, func(s map[string]any) error {
@@ -285,6 +287,70 @@ resource "willow_sso" "this" {
 				}),
 			},
 			{Config: config(`type = "default"`), PlanOnly: true},
+		},
+		CheckDestroy: func(*terraform.State) error { return nil },
+	})
+}
+
+// Switching SSO provider while enforced, with oauth_config left out, would
+// enforce a provider with no settings: the plan stops and Willow keeps the
+// working one. With the new provider's settings the switch goes through.
+func TestAccSSOTypeChangeDoesNotLockOut(t *testing.T) {
+	f := newFakeWillow(t)
+	okta := map[string]any{"clientId": "cid", "clientSecret": "okta-secret-0123456789", "issuer": "https://acme.okta.com"}
+	f.settings[authPath] = map[string]any{"provider": "okta", "enforce_sso": true, "oauth_config": okta}
+	config := func(typ, extra string) string {
+		return providerBlock(f) + `
+resource "willow_sso" "this" {
+  type = "` + typ + `"
+  ` + extra + `
+}
+`
+	}
+	unchanged := storedSetting(f, authPath, func(s map[string]any) error {
+		if s["provider"] != "okta" || s["enforce_sso"] != true {
+			return fmt.Errorf("stored SSO changed: %v", s)
+		}
+		return nil
+	})
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: protoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: config("okta", ""), ResourceName: "willow_sso.this", ImportState: true, ImportStateId: "sso", ImportStatePersist: true},
+			{Config: config("azure", ""), ExpectError: regexp.MustCompile(`SSO would lock admins out`)},
+			{
+				// The dashboard switched provider: applying the config's would
+				// enforce it with no settings.
+				PreConfig: func() {
+					if err := unchanged(nil); err != nil {
+						t.Error(err)
+					}
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					f.settings[authPath] = map[string]any{"provider": "azure", "enforce_sso": true, "oauth_config": map[string]any{"clientId": "az"}}
+				},
+				Config:      config("okta", ""),
+				ExpectError: regexp.MustCompile(`SSO would lock admins out`),
+			},
+			{
+				PreConfig: func() {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					f.settings[authPath] = map[string]any{"provider": "okta", "enforce_sso": true, "oauth_config": okta}
+				},
+				Config:   config("okta", ""),
+				PlanOnly: true,
+			},
+			{
+				Config: config("azure", `oauth_config = jsonencode({ clientId = "az", clientSecret = "azure-secret-0123456789", tenantId = "t" })`),
+				Check: storedSetting(f, authPath, func(s map[string]any) error {
+					oc, _ := s["oauth_config"].(map[string]any)
+					if s["provider"] != "azure" || s["enforce_sso"] != true || oc["clientId"] != "az" {
+						return fmt.Errorf("stored SSO = %v", s)
+					}
+					return nil
+				}),
+			},
 		},
 		CheckDestroy: func(*terraform.State) error { return nil },
 	})
