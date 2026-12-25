@@ -191,7 +191,9 @@ func (r *groupResource) Create(ctx context.Context, req resource.CreateRequest, 
 		resp.Diagnostics.AddError("Reading created group failed", err.Error())
 		return
 	}
+	planned := plan
 	resp.Diagnostics.Append(r.apply(ctx, group, &plan)...)
+	keepPlannedLists(&plan, planned)
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
@@ -248,23 +250,30 @@ func (r *groupResource) Update(ctx context.Context, req resource.UpdateRequest, 
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
-// keepUnsentGroup gives each attribute the update didn't send its planned
-// value: Willow may have changed it since the plan, such as an MCP server
-// created in the same apply joining a group with auto_assign_mcps, and the
-// next refresh reads that.
-func keepUnsentGroup(m *groupModel, planned, prior groupModel) {
-	keepSet := func(dst *types.Set, p, s types.Set) {
-		if isKnown(p) && p.Equal(s) {
-			*dst = p
+// keepPlannedLists gives each known list its planned value. Willow may have
+// changed it during the write, such as an MCP server created in the same
+// apply joining a group with auto_assign_mcps; the next refresh reads that,
+// and a list the config sets then plans it away.
+func keepPlannedLists(m *groupModel, planned groupModel) {
+	for _, f := range []struct{ dst, p *types.Set }{
+		{&m.McpServerIDs, &planned.McpServerIDs},
+		{&m.ToolkitIDs, &planned.ToolkitIDs},
+	} {
+		if isKnown(*f.p) {
+			*f.dst = *f.p
 		}
 	}
+}
+
+// keepUnsentGroup keeps the planned lists, and gives each setting the update
+// didn't send its planned value.
+func keepUnsentGroup(m *groupModel, planned, prior groupModel) {
+	keepPlannedLists(m, planned)
 	keepBool := func(dst *types.Bool, p, s types.Bool) {
 		if isKnown(p) && p.Equal(s) {
 			*dst = p
 		}
 	}
-	keepSet(&m.McpServerIDs, planned.McpServerIDs, prior.McpServerIDs)
-	keepSet(&m.ToolkitIDs, planned.ToolkitIDs, prior.ToolkitIDs)
 	for _, f := range []struct{ dst, p, s *types.Bool }{
 		{&m.AutoAssignUsers, &planned.AutoAssignUsers, &prior.AutoAssignUsers},
 		{&m.AutoAssignMachineUsers, &planned.AutoAssignMachineUsers, &prior.AutoAssignMachineUsers},

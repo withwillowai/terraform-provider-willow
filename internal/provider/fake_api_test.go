@@ -561,6 +561,9 @@ func (f *fakeWillow) groupsRoute(w http.ResponseWriter, method string, q map[str
 		g := map[string]any{"id": newID(), "name": body["name"], "integration_ids": []any{}, "toolkit_ids": []any{}, "managed_by": body["managed_by"]}
 		mergeSettings(g)
 		applyMembers(g)
+		if f.groupGainsServerOnWrite {
+			g["integration_ids"] = append(g["integration_ids"].([]any), newID())
+		}
 		f.groups[g["id"].(string)] = g
 		writeJSON(w, 201, map[string]any{"data": g})
 	case http.MethodPatch:
