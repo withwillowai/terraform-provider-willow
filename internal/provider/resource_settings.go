@@ -178,7 +178,8 @@ func NewSSOResource() resource.Resource {
 				var enforce types.Bool
 				resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("oauth_config"), &oauthConfig)...)
 				resp.Diagnostics.Append(resp.Plan.GetAttribute(ctx, path.Root("enforce_sso"), &enforce)...)
-				if oauthConfig.IsNull() && enforce.ValueBool() && planType.ValueString() != "default" {
+				// A type only known at apply may be the current one; put checks it then.
+				if !planType.IsUnknown() && oauthConfig.IsNull() && enforce.ValueBool() && planType.ValueString() != "default" {
 					resp.Diagnostics.AddAttributeError(path.Root("oauth_config"), "SSO would lock admins out",
 						ssoLockoutDetail(planType.ValueString()))
 				}
