@@ -54,11 +54,15 @@ func (f *fakeWillow) adminsRoute(w http.ResponseWriter, method, email string, bo
 		}
 		writeJSON(w, 200, map[string]any{"data": out})
 	case http.MethodPost:
-		if _, a := f.findAdmin(body["email"].(string)); a != nil {
-			errJSON(w, 409, "admin exists")
-			return
+		// Like mcp-s-db-service: emails are unique as written, so another
+		// case is a second admin, and names are trimmed.
+		for _, a := range f.admins {
+			if a["email"] == body["email"] {
+				errJSON(w, 409, "admin exists")
+				return
+			}
 		}
-		a := map[string]any{"id": newID(), "name": body["name"], "email": body["email"], "role": body["role"], "role_id": body["role_id"]}
+		a := map[string]any{"id": newID(), "name": trimmed(body["name"]), "email": body["email"], "role": body["role"], "role_id": body["role_id"]}
 		if a["role_id"] != nil {
 			a["role"] = "readonly"
 		}
@@ -86,12 +90,18 @@ func (f *fakeWillow) adminsRoute(w http.ResponseWriter, method, email string, bo
 				return
 			}
 		}
-		a["name"], a["role"], a["role_id"] = body["name"], role, roleID
+		a["name"], a["role"], a["role_id"] = trimmed(body["name"]), role, roleID
 		writeJSON(w, 200, map[string]any{"data": publicAdmin(a)})
 	case http.MethodDelete:
 		i, a := f.findAdmin(email)
 		if a == nil {
 			errJSON(w, 404, "Admin not found")
+			return
+		}
+		// Like mcp-s-db-service: the delete matches the email exactly and
+		// answers success when no row matched.
+		if a["email"] != email {
+			writeJSON(w, 200, map[string]any{"data": map[string]any{"success": true}})
 			return
 		}
 		if msg := f.ownerRemovalBlocked(email); msg != "" {
@@ -112,7 +122,7 @@ func (f *fakeWillow) rolesRoute(w http.ResponseWriter, method, id string, body m
 		}
 		writeJSON(w, 200, map[string]any{"data": out})
 	case method == http.MethodPost && id == "":
-		r := map[string]any{"id": newID(), "name": body["name"], "description": body["description"], "scopes": body["scopes"], "is_template": false}
+		r := map[string]any{"id": newID(), "name": trimmed(body["name"]), "description": body["description"], "scopes": body["scopes"], "is_template": false}
 		f.roles[r["id"].(string)] = r
 		writeJSON(w, 201, map[string]any{"data": r})
 	case method == http.MethodPatch:
@@ -122,6 +132,9 @@ func (f *fakeWillow) rolesRoute(w http.ResponseWriter, method, id string, body m
 			return
 		}
 		for k, v := range body {
+			if k == "name" {
+				v = trimmed(v)
+			}
 			r[k] = v
 		}
 		writeJSON(w, 200, map[string]any{"data": r})

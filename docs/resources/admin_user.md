@@ -32,8 +32,8 @@ resource "willow_admin_user" "auditor" {
 
 ### Required
 
-- `email` (String) Sign-in email. Changing it replaces the admin.
-- `name` (String)
+- `email` (String) Sign-in email. Willow matches it ignoring case. Changing it, other than its case, replaces the admin.
+- `name` (String) Display name. Willow trims surrounding whitespace.
 
 ### Optional
 
