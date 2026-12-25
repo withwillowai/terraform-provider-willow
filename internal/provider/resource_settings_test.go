@@ -355,3 +355,57 @@ resource "willow_sso" "this" {
 		CheckDestroy: func(*terraform.State) error { return nil },
 	})
 }
+
+// A type that is only known at apply isn't a provider switch yet, so the plan
+// goes through. The apply still refuses a real switch to a provider with no
+// settings.
+func TestAccSSOTypeUnknownAtPlan(t *testing.T) {
+	f := newFakeWillow(t)
+	f.settings[authPath] = map[string]any{
+		"provider": "okta", "enforce_sso": true,
+		"oauth_config": map[string]any{"clientId": "cid", "issuer": "https://acme.okta.com"},
+	}
+	config := func(typ string) string {
+		return providerBlock(f) + fmt.Sprintf(`
+resource "terraform_data" "type" {
+  input = %q
+}
+
+resource "willow_sso" "this" {
+  type = terraform_data.type.output
+}
+`, typ)
+	}
+	oktaKept := storedSetting(f, authPath, func(s map[string]any) error {
+		oc, _ := s["oauth_config"].(map[string]any)
+		if s["provider"] != "okta" || s["enforce_sso"] != true || oc["clientId"] != "cid" {
+			return fmt.Errorf("stored SSO = %v", s)
+		}
+		return nil
+	})
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: protoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config:             providerBlock(f) + "resource \"willow_sso\" \"this\" {\n  type = \"okta\"\n}\n",
+				ResourceName:       "willow_sso.this",
+				ImportState:        true,
+				ImportStateId:      "sso",
+				ImportStatePersist: true,
+			},
+			{Config: config("okta"), Check: oktaKept},
+			{Config: config("okta"), PlanOnly: true},
+			{Config: config("azure"), ExpectError: regexp.MustCompile(`switching to azure`)},
+			{
+				PreConfig: func() {
+					if err := oktaKept(nil); err != nil {
+						t.Error(err)
+					}
+				},
+				Config: config("okta"),
+				Check:  oktaKept,
+			},
+		},
+		CheckDestroy: func(*terraform.State) error { return nil },
+	})
+}
